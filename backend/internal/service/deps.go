@@ -113,6 +113,26 @@ type Store interface {
 	ListShareAccessLogs(ctx context.Context, shareID string, limit int) ([]domain.ShareAccessLog, error)
 }
 
+// AgentScanStore is an optional extension implemented by *repo.Store for in-place scanning
+// and distributed direct-storage agent coordination.
+type AgentScanStore interface {
+	ListAgentNodes(ctx context.Context) ([]domain.AgentNode, error)
+	UpsertAgentHeartbeat(ctx context.Context, node domain.AgentNode) (*domain.AgentNode, error)
+	CreateAgentToken(ctx context.Context, name, prefix, hash string) (*domain.AgentToken, error)
+	ListAgentTokens(ctx context.Context) ([]domain.AgentToken, error)
+	RevokeAgentToken(ctx context.Context, id string) error
+	ValidateAgentTokenHash(ctx context.Context, hash string) (string, bool, error)
+
+	CreateScanJob(ctx context.Context, j domain.StorageScanJob) (*domain.StorageScanJob, error)
+	UpdateScanJob(ctx context.Context, j domain.StorageScanJob) error
+	ListScanJobs(ctx context.Context, limit int) ([]domain.StorageScanJob, error)
+	ListEndpointReplicaIndex(ctx context.Context, endpointID string) (map[string]int64, error)
+
+	EnqueueDerivativeTask(ctx context.Context, assetID string) error
+	ClaimNextDerivativeTask(ctx context.Context, agentName string) (*domain.DerivativeTask, error)
+	CompleteDerivativeTask(ctx context.Context, taskID string, errMsg string) (*domain.DerivativeTask, error)
+}
+
 // Services bundles every domain service wired from Dependencies.
 type Services struct {
 	Auth       *AuthService
@@ -122,6 +142,8 @@ type Services struct {
 	Library    *LibraryService
 	ShareAlbum *ShareAlbumService
 	Watermark  *WatermarkService
+	Scan       *ScanService
+	Agent      *AgentService
 }
 
 // NewServices constructs all service instances from a single Dependencies struct.
@@ -133,6 +155,12 @@ func NewServices(d Dependencies) *Services {
 	mediaSvc := NewMediaDeliveryService(d, shareAlbumSvc)
 	librarySvc := NewLibraryService(d.Store, d.Derivatives, d.DriverBuilder, d.PathResolver, uploadSvc)
 	watermarkSvc := NewWatermarkService(d.Store, d.Watermarker)
+	var extStore AgentScanStore
+	if s, ok := d.Store.(AgentScanStore); ok {
+		extStore = s
+	}
+	scanSvc := NewScanService(d, extStore, uploadSvc)
+	agentSvc := NewAgentService(d, extStore, uploadSvc)
 	return &Services{
 		Auth:       authSvc,
 		Storage:    storageSvc,
@@ -141,5 +169,7 @@ func NewServices(d Dependencies) *Services {
 		Library:    librarySvc,
 		ShareAlbum: shareAlbumSvc,
 		Watermark:  watermarkSvc,
+		Scan:       scanSvc,
+		Agent:      agentSvc,
 	}
 }

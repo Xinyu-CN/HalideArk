@@ -2483,3 +2483,168 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/WatermarkTraceResponse'
+  /storage/endpoints/{endpointId}/scan:
+    post:
+      tags: [Storage]
+      operationId: triggerStorageScan
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                prefix:
+                  type: string
+                upload_source:
+                  type: string
+                flatten_camera_dirs:
+                  type: boolean
+                trigger_replication:
+                  type: boolean
+                offload_compute:
+                  type: boolean
+                min_age_seconds:
+                  type: integer
+      responses:
+        '202':
+          description: In-place storage scan job started
+  /storage/scan-jobs:
+    get:
+      tags: [Storage]
+      operationId: listStorageScanJobs
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Recent in-place storage scan jobs
+  /agents:
+    get:
+      tags: [Storage]
+      operationId: listAgents
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Registered direct-storage agent nodes
+  /agents/tokens:
+    get:
+      tags: [Storage]
+      operationId: listAgentTokens
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: List issued agent machine tokens
+    post:
+      tags: [Storage]
+      operationId: createAgentToken
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '201':
+          description: Created agent machine token (plaintext returned once)
+  /agents/tokens/{tokenId}:
+    delete:
+      tags: [Storage]
+      operationId: revokeAgentToken
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Revoked agent token
+  /agent/bootstrap:
+    get:
+      tags: [Storage]
+      operationId: getAgentBootstrap
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Full storage endpoints and policies for direct-storage agent access
+  /agent/heartbeat:
+    post:
+      tags: [Storage]
+      operationId: postAgentHeartbeat
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Agent heartbeat acknowledged
+  /agent/precheck:
+    post:
+      tags: [Storage]
+      operationId: agentPrecheck
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: BLAKE3 existence and existing replica endpoints check
+  /agent/ingest-commit:
+    post:
+      tags: [Storage]
+      operationId: agentIngestCommit
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Commit metadata and precomputed derivatives after direct-storage upload
+  /agent/tasks/claim:
+    post:
+      tags: [Storage]
+      operationId: agentClaimTask
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Claim next pending derivative compute task
+        '204':
+          description: No pending tasks available
+  /agent/tasks/{taskId}/complete:
+    post:
+      tags: [Storage]
+      operationId: agentCompleteTask
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Completed derivative compute task

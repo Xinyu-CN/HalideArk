@@ -40,6 +40,7 @@ type Config struct {
 	LoginRateWindow         time.Duration
 	ShareUnlockRateLimit    int
 	ShareUnlockRateWindow   time.Duration
+	AgentAPIToken           string
 }
 
 // Default values for optional settings.
@@ -131,6 +132,7 @@ func LoadFrom(get func(string) string) (*Config, error) {
 		LoginRateWindow:         dur("LOGIN_RATE_WINDOW", 10*time.Minute),
 		ShareUnlockRateLimit:    int(integer("SHARE_UNLOCK_RATE_LIMIT", 10)),
 		ShareUnlockRateWindow:   dur("SHARE_UNLOCK_RATE_WINDOW", 10*time.Minute),
+		AgentAPIToken:           strings.TrimSpace(get("AGENT_API_TOKEN")),
 	}
 	for _, origin := range strings.Split(get("PUBLIC_CORS_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {

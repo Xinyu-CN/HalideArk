@@ -289,3 +289,74 @@ CREATE TABLE IF NOT EXISTS scrub_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_scrub_jobs_created_at ON scrub_jobs (created_at DESC);
+
+-- 12. Direct-storage compute and ingest agent nodes
+CREATE TABLE IF NOT EXISTS agent_nodes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL UNIQUE,
+    hostname TEXT NOT NULL DEFAULT '',
+    version TEXT NOT NULL DEFAULT '',
+    capabilities JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status TEXT NOT NULL DEFAULT 'ONLINE' CHECK (status IN ('ONLINE', 'OFFLINE')),
+    processed_count INT NOT NULL DEFAULT 0,
+    error_count INT NOT NULL DEFAULT 0,
+    current_task TEXT NOT NULL DEFAULT '',
+    last_ip TEXT NOT NULL DEFAULT '',
+    last_heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_nodes_heartbeat ON agent_nodes (last_heartbeat_at DESC);
+
+-- 13. Dedicated machine tokens for halideark-agent control-plane auth
+CREATE TABLE IF NOT EXISTS agent_tokens (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL UNIQUE,
+    token_prefix TEXT NOT NULL,
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    is_revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    last_used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 14. In-place storage scan and adoption job history
+CREATE TABLE IF NOT EXISTS storage_scan_jobs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    endpoint_id UUID NOT NULL REFERENCES storage_endpoints(id) ON DELETE CASCADE,
+    prefix TEXT NOT NULL DEFAULT '',
+    upload_source TEXT NOT NULL DEFAULT '',
+    flatten_camera_dirs BOOLEAN NOT NULL DEFAULT FALSE,
+    trigger_replication BOOLEAN NOT NULL DEFAULT TRUE,
+    offload_compute BOOLEAN NOT NULL DEFAULT FALSE,
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
+    scanned_objects INT NOT NULL DEFAULT 0,
+    skipped_existing INT NOT NULL DEFAULT 0,
+    adopted_assets INT NOT NULL DEFAULT 0,
+    linked_replicas INT NOT NULL DEFAULT 0,
+    paired_live_photos INT NOT NULL DEFAULT 0,
+    queued_derivatives INT NOT NULL DEFAULT 0,
+    failed_count INT NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    error_message TEXT,
+    started_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_storage_scan_jobs_created_at ON storage_scan_jobs (created_at DESC);
+
+-- 15. Offloaded derivative compute tasks claimed by remote halideark-agent workers
+CREATE TABLE IF NOT EXISTS derivative_tasks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id UUID NOT NULL UNIQUE REFERENCES assets(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'CLAIMED', 'COMPLETED', 'FAILED')),
+    claimed_by TEXT NOT NULL DEFAULT '',
+    claimed_at TIMESTAMPTZ,
+    attempts INT NOT NULL DEFAULT 0,
+    error_message TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_derivative_tasks_status ON derivative_tasks (status, created_at ASC);

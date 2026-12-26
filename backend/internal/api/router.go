@@ -117,6 +117,12 @@ func NewRouter(deps Dependencies) http.Handler {
 			r.Get("/storage/scrub-jobs", s.handleListScrubJobs)
 			r.Post("/storage/scrub-jobs", s.handleTriggerScrubJob)
 			r.Post("/storage/heal", s.handleTriggerHealJob)
+			r.Post("/storage/endpoints/{endpointId}/scan", s.handleTriggerStorageScan)
+			r.Get("/storage/scan-jobs", s.handleListStorageScanJobs)
+			r.Get("/agents", s.handleListAgents)
+			r.Get("/agents/tokens", s.handleListAgentTokens)
+			r.Post("/agents/tokens", s.handleCreateAgentToken)
+			r.Delete("/agents/tokens/{tokenId}", s.handleRevokeAgentToken)
 
 			// Folders and tags.
 			r.Get("/folders/tree", s.handleGetFolderTree)
@@ -162,6 +168,18 @@ func NewRouter(deps Dependencies) http.Handler {
 
 			// Blind watermark traceability.
 			r.Post("/watermark/extract", s.handleExtractWatermark)
+		})
+
+		// Authenticated direct-storage agent control-plane routes.
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAgentAuth)
+
+			r.Get("/agent/bootstrap", s.handleAgentBootstrap)
+			r.Post("/agent/heartbeat", s.handleAgentHeartbeat)
+			r.Post("/agent/precheck", s.handleAgentPrecheck)
+			r.Post("/agent/ingest-commit", s.handleAgentIngestCommit)
+			r.Post("/agent/tasks/claim", s.handleAgentClaimTask)
+			r.Post("/agent/tasks/{taskId}/complete", s.handleAgentCompleteTask)
 		})
 	})
 	return r

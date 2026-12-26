@@ -376,3 +376,65 @@ type AssetFilter struct {
 	Page              int
 	PageSize          int
 }
+
+type AgentNode struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Hostname        string         `json:"hostname"`
+	Version         string         `json:"version"`
+	Capabilities    map[string]any `json:"capabilities"`
+	Status          string         `json:"status"`
+	ProcessedCount  int            `json:"processed_count"`
+	ErrorCount      int            `json:"error_count"`
+	CurrentTask     string         `json:"current_task"`
+	LastIP          string         `json:"last_ip"`
+	LastHeartbeatAt time.Time      `json:"last_heartbeat_at"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+}
+
+type AgentToken struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"token_prefix"`
+	TokenHash   string     `json:"-"`
+	IsRevoked   bool       `json:"is_revoked"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+type StorageScanJob struct {
+	ID                 string     `json:"id"`
+	EndpointID         string     `json:"endpoint_id"`
+	EndpointName       string     `json:"endpoint_name,omitempty"`
+	Prefix             string     `json:"prefix"`
+	UploadSource       string     `json:"upload_source"`
+	FlattenCameraDirs  bool       `json:"flatten_camera_dirs"`
+	TriggerReplication bool       `json:"trigger_replication"`
+	OffloadCompute     bool       `json:"offload_compute"`
+	Status             string     `json:"status"`
+	ScannedObjects     int        `json:"scanned_objects"`
+	SkippedExisting    int        `json:"skipped_existing"`
+	AdoptedAssets      int        `json:"adopted_assets"`
+	LinkedReplicas     int        `json:"linked_replicas"`
+	PairedLivePhotos   int        `json:"paired_live_photos"`
+	QueuedDerivatives  int        `json:"queued_derivatives"`
+	FailedCount        int        `json:"failed_count"`
+	Summary            string     `json:"summary"`
+	ErrorMessage       *string    `json:"error_message,omitempty"`
+	StartedAt          *time.Time `json:"started_at,omitempty"`
+	CompletedAt        *time.Time `json:"completed_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+}
+
+type DerivativeTask struct {
+	ID           string     `json:"id"`
+	AssetID      string     `json:"asset_id"`
+	Status       string     `json:"status"`
+	ClaimedBy    string     `json:"claimed_by"`
+	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
+	Attempts     int        `json:"attempts"`
+	ErrorMessage *string    `json:"error_message,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}

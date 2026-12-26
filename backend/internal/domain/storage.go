@@ -39,6 +39,18 @@ type ReadSeekDriver interface {
 	OpenReadSeeker(ctx context.Context, relPath string) (io.ReadSeekCloser, int64, error)
 }
 
+// StorageObjectEntry represents one file discovered during an in-place storage scan.
+type StorageObjectEntry struct {
+	RelPath string
+	Size    int64
+	ModTime time.Time
+}
+
+// ListableStorageDriver is implemented by drivers supporting recursive incremental directory listing.
+type ListableStorageDriver interface {
+	ListObjects(ctx context.Context, prefix string) ([]StorageObjectEntry, error)
+}
+
 // DriverBuilder constructs a StorageDriver from a StorageEndpoint record.
 type DriverBuilder func(endpoint StorageEndpoint) (StorageDriver, error)
 
