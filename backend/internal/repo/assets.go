@@ -385,7 +385,7 @@ func (s *Store) PromoteAssetToLivePhoto(ctx context.Context, photoAssetID, motio
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	motion, err := scanAsset(tx.QueryRow(ctx, assetSelectSQL+` WHERE a.id = $1::uuid FOR UPDATE`, motionAssetID))
+	motion, err := scanAsset(tx.QueryRow(ctx, assetSelectSQL+` WHERE a.id = $1::uuid FOR UPDATE OF a`, motionAssetID))
 	if err != nil {
 		return nil, err
 	}

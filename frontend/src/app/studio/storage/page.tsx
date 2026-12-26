@@ -136,8 +136,8 @@ function endpointToForm(ep: StorageEndpoint): EndpointFormState {
     s3_access_key_id: strOf(cfg, "access_key_id"),
     s3_secret_access_key: strOf(cfg, "secret_access_key"),
     s3_prefix: strOf(cfg, "prefix"),
-    s3_public_base_url: strOf(cfg, "public_base_url"),
-    s3_force_path_style: boolOf(cfg, "force_path_style"),
+    s3_public_base_url: strOf(cfg, "public_cdn_url") || strOf(cfg, "public_base_url"),
+    s3_force_path_style: boolOf(cfg, "use_path_style") || boolOf(cfg, "force_path_style"),
     alist_base_url: strOf(cfg, "base_url"),
     alist_token: strOf(cfg, "token"),
     alist_username: strOf(cfg, "username"),
@@ -157,8 +157,8 @@ function buildConfig(form: EndpointFormState): Record<string, unknown> {
       bucket: form.s3_bucket.trim(),
       access_key_id: form.s3_access_key_id.trim(),
       prefix: form.s3_prefix.trim(),
-      public_base_url: form.s3_public_base_url.trim(),
-      force_path_style: form.s3_force_path_style,
+      public_cdn_url: form.s3_public_base_url.trim(),
+      use_path_style: form.s3_force_path_style,
     };
     if (form.s3_secret_access_key.trim()) {
       cfg.secret_access_key = form.s3_secret_access_key.trim();

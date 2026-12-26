@@ -92,6 +92,16 @@
 
 .pswp {
   --pswp-bg: #09090b;
+  --pswp-root-z-index: 100000;
+}
+
+.pswp.pswp--open {
+  opacity: 1 !important;
+}
+
+.pswp__bg {
+  background: #09090b !important;
+  opacity: 1 !important;
 }
 
 .lv-video-slide {

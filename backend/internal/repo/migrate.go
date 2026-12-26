@@ -92,7 +92,7 @@ func Bootstrap(ctx context.Context, pool *pgxpool.Pool, opts BootstrapOptions) e
 		if err := os.MkdirAll(root, 0o755); err != nil {
 			return fmt.Errorf("create local storage root: %w", err)
 		}
-		cfgJSON, err := marshalJSONMap(map[string]any{"root_dir": root})
+		cfgJSON, err := marshalJSONMap(map[string]any{"root_path": root})
 		if err != nil {
 			return fmt.Errorf("marshal default endpoint config: %w", err)
 		}

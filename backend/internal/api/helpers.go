@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -44,6 +45,7 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrRateLimited):
 		writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "rate_limited", Message: "Too many requests. Try again later."})
 	default:
+		slog.Error("internal api error", "err", err)
 		writeJSON(w, http.StatusInternalServerError, errorResponse{Error: "internal_error", Message: "An internal error occurred."})
 	}
 }
