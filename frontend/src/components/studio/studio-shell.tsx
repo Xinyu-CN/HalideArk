@@ -89,7 +89,7 @@ export function StudioShell({
   return (
     <div className={fullHeight ? "flex h-screen flex-col overflow-hidden bg-background" : "flex min-h-screen flex-col bg-background"}>
       <TopNav
-        brand={<LogoMark href="/studio" label="LuminaVault Studio" />}
+        brand={<LogoMark href="/studio" label="HalideArk Studio" />}
         links={links}
         className="gap-4 overflow-x-auto px-4"
         actions={

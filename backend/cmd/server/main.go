@@ -114,7 +114,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("starting LuminaVault server", "addr", cfg.HTTPAddr)
+		slog.Info("starting HalideArk server", "addr", cfg.HTTPAddr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

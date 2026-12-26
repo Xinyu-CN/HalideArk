@@ -1,4 +1,4 @@
-// Package config loads LuminaVault runtime settings from environment variables.
+// Package config loads HalideArk runtime settings from environment variables.
 package config
 
 import (
@@ -45,7 +45,7 @@ type Config struct {
 // Default values for optional settings.
 const (
 	DefaultHTTPAddr         = ":8080"
-	DefaultDatabaseURL      = "postgres://postgres:postgres@localhost:5432/luminavault?sslmode=disable"
+	DefaultDatabaseURL      = "postgres://postgres:postgres@localhost:5432/halideark?sslmode=disable"
 	DefaultAdminUsername    = "admin"
 	DefaultLocalRoot        = "./data/storage/local-primary"
 	DefaultDerivativeDir    = "./data/cache/derivatives"

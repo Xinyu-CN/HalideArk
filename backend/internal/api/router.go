@@ -1,4 +1,4 @@
-// Package api exposes the LuminaVault headless REST API under /api/v1 matching contracts/openapi.yaml.
+// Package api exposes the HalideArk headless REST API under /api/v1 matching contracts/openapi.yaml.
 package api
 
 import (

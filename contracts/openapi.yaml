@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: LuminaVault API
+  title: HalideArk API
   version: 1.0.0
   description: Headless RESTful API for personal photography gallery and multi-storage media asset management. Designed for Web and native SwiftUI clients.
 servers:

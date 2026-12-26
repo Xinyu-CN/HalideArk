@@ -13,7 +13,7 @@ RUN go mod download
 
 COPY backend/ ./
 RUN CGO_ENABLED=1 CGO_CFLAGS_ALLOW='-Xpreprocessor' \
-    go build -trimpath -o /out/luminavault-server ./cmd/server
+    go build -trimpath -o /out/halideark-server ./cmd/server
 
 FROM debian:bookworm-slim AS runtime
 
@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY --from=builder /out/luminavault-server /app/luminavault-server
+COPY --from=builder /out/halideark-server /app/halideark-server
 COPY contracts/schema.sql /app/contracts/schema.sql
 
 RUN mkdir -p /data/storage/local-primary /data/cache/derivatives /data/cache/share-lru /data/tmp
@@ -38,4 +38,4 @@ ENV HTTP_ADDR=:8080 \
     UPLOAD_TMP_DIR=/data/tmp
 
 EXPOSE 8080
-CMD ["/app/luminavault-server"]
+CMD ["/app/halideark-server"]

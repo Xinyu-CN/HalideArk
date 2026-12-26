@@ -1,4 +1,4 @@
--- LuminaVault PostgreSQL 17 Schema (Phase 0 Frozen Contract)
+-- HalideArk PostgreSQL 17 Schema (Phase 0 Contract)
 -- Idempotent DDL supporting ltree hierarchies, JSONB GIN EXIF indexing,
 -- multi-storage replica tracking, Live Photo dual components, and share traceability.
 

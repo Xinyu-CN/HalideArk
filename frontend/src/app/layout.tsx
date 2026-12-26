@@ -3,8 +3,8 @@ import "./globals.css";
 import { Providers } from "@/components/providers";
 
 export const metadata: Metadata = {
-  title: { default: "LuminaVault", template: "%s | LuminaVault" },
-  description: "LuminaVault personal photography gallery.",
+  title: { default: "HalideArk", template: "%s | HalideArk" },
+  description: "HalideArk personal photography gallery and multi-storage asset archive.",
 };
 
 export const viewport: Viewport = {

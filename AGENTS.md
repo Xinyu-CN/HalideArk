@@ -1,6 +1,6 @@
-# LuminaVault Engineering Contract (AGENTS.md)
+# HalideArk Engineering Contract (AGENTS.md)
 
-This file is the frozen Phase 0 engineering contract for LuminaVault, a personal photography gallery and multi-storage media asset management system supporting static photos, iPhone Live Photos, and standalone videos.
+This file is the engineering contract for HalideArk, a personal photography gallery and multi-storage media asset management system supporting static photos, iPhone Live Photos, and standalone videos.
 
 Every worker, subagent, and worktree must follow every rule below without exception.
 

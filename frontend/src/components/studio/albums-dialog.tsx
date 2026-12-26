@@ -363,7 +363,7 @@ export function AlbumsDialog({
                   id="album-wm-text"
                   value={form.watermark_text}
                   onChange={(e) => setForm((prev) => ({ ...prev, watermark_text: e.target.value }))}
-                  placeholder="LuminaVault"
+                  placeholder="HalideArk"
                 />
               </div>
             )}

@@ -10,7 +10,7 @@ export interface NavLinkItem {
   active?: boolean;
 }
 
-export function LogoMark({ href = "/", label = "LuminaVault" }: { href?: string; label?: string }) {
+export function LogoMark({ href = "/", label = "HalideArk" }: { href?: string; label?: string }) {
   return (
     <Link href={href} className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm font-semibold tracking-tight">
       <Aperture className="size-5 shrink-0" />

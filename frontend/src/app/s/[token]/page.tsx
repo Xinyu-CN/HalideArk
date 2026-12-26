@@ -156,7 +156,7 @@ export default function ShareAccessPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-background">
-      <TopNav brand={<LogoMark href="/" label="LuminaVault" />} />
+      <TopNav brand={<LogoMark href="/" label="HalideArk" />} />
 
       <main className="mx-auto flex w-full max-w-[1600px] flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-8">
         {loadingInfo ? (

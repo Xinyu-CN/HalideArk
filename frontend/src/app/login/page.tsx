@@ -60,7 +60,7 @@ function LoginForm() {
       <CardHeader>
         <div className="mb-2 flex items-center gap-2 text-foreground">
           <Aperture className="size-5" />
-          <span className="text-sm font-semibold tracking-tight">LuminaVault</span>
+          <span className="text-sm font-semibold tracking-tight">HalideArk</span>
         </div>
         <CardTitle>管理员登录</CardTitle>
         <CardDescription>输入凭据以进入个人摄影资产工作台。</CardDescription>
