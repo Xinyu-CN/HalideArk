@@ -31,7 +31,12 @@ import type {
   StorageEndpointInput,
   StoragePolicy,
   StoragePolicyInput,
+  StorageScanJob,
+  StorageScanRequest,
   StorageTestResult,
+  AgentNode,
+  AgentToken,
+  AgentTokenIssued,
   Tag,
   UploadBatchRequest,
   UploadBatchResponse,
@@ -359,6 +364,16 @@ export const api = {
     form.append("file", file, file.name);
     return request<WatermarkTraceResponse>("/watermark/extract", { method: "POST", form });
   },
+
+  // In-place storage scan & distributed agents
+  triggerStorageScan: (endpointId: string, body: StorageScanRequest) =>
+    request<StorageScanJob>(`/storage/endpoints/${endpointId}/scan`, { method: "POST", json: body }),
+  listStorageScanJobs: () => request<StorageScanJob[]>("/storage/scan-jobs"),
+  listAgents: () => request<AgentNode[]>("/agents"),
+  listAgentTokens: () => request<AgentToken[]>("/agents/tokens"),
+  createAgentToken: (name: string) =>
+    request<AgentTokenIssued>("/agents/tokens", { method: "POST", json: { name } }),
+  revokeAgentToken: (id: string) => request<void>(`/agents/tokens/${id}`, { method: "DELETE" }),
 };
 
 // URL builders for binary endpoints (streamed or redirected by the Go backend).

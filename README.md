@@ -27,6 +27,33 @@ It exposes 100% of its capabilities through a headless RESTful OpenAPI 3.1 backe
   - Pure Go **DWT-DCT + Reed-Solomon** frequency-domain blind watermark (`PSNR >= 38 dB`) survives `JPEG Q=70`, `WebP Q=75`, scaling, and cropping, enabling original-free leak tracing (`/studio/watermark-trace`).
 - **Hierarchical Folders & Cross-Dimensional Search**: PostgreSQL 17 `ltree` directory tree with Unicode display names (safe ASCII `ltree` labels), `JSONB` GIN EXIF indexing, `upload_source` filtering, multi-tag intersection, and optional camera shell flattening (`DCIM`, `100MEDIA`, `100APPLE`, `PRIVATE/M4ROOT/CLIP`).
 - **Noir Monochrome Interface**: Pure neutral `Zinc` three-tier design system (`--radius: 0.75rem`, Darkroom Dark default + Exhibition Gallery Light toggle), `react-photo-album` uncropped layout, `ThumbHash` instant placeholders, `photoswipe` v5 lightbox with Live Photo and video slides, and `tabular-nums` typography.
+- **In-Place Storage Scan & Adopt**: Drop files directly into any `local`, `s3`, or `alist`/WebDAV pool (via SMB/NFS, `rclone`, or client tools), then trigger an incremental scan to adopt new media in-place without moving originals, pair Live Photos, generate derivatives (or queue them for remote agents), and optionally replicate to peer pools.
+- **Direct-Storage Compute & Ingest Agent (`halideark-agent`)**: Run `backend/cmd/agent` on a NAS or ingest workstation to pull endpoint configs from `/api/v1/agent/bootstrap`, upload raw media directly to all target storage pools (bypassing main-server bandwidth), compress `600px` thumbs / `2048px` previews / `ThumbHash` / `ffmpeg` video posters locally to offload main-server CPU, maintain a persistent resumable checkpoint journal (`--state-file`), and claim deferred compute tasks as a background worker.
+
+## Direct-Storage Agent (`halideark-agent`)
+
+Issue a machine token in `/studio/storage`, then build or run `backend/Dockerfile.agent`:
+
+```bash
+# One-shot resumable recursive folder ingest (direct to all target pools + local compute)
+halideark-agent push \
+  --server http://halideark.local:8080 \
+  --token ha_agt_xxx \
+  --source "Sony A7M4 Card 1" \
+  --state-file ./ingest-state.json \
+  --flatten-camera-dirs \
+  /mnt/sdcard/2026-trip
+
+# Long-running inbox watcher + distributed derivative compute worker
+halideark-agent daemon \
+  --server http://halideark.local:8080 \
+  --token ha_agt_xxx \
+  --watch-dir /mnt/incoming \
+  --settle-seconds 15 \
+  --compute-worker
+```
+
+Pass `--local-mount <endpoint-name-or-id>=/agent/mount/path` when a local/NAS storage endpoint is mounted at a different directory on the agent host.
 
 ## Architecture
 

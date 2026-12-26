@@ -6,6 +6,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  ScanSearch,
   ShieldAlert,
   Trash2,
   Wrench,
@@ -48,6 +49,7 @@ import {
   scrubStatusBadgeVariant,
   StudioShell,
 } from "@/components/studio/studio-shell";
+import { StorageScanAgentsSection } from "@/components/studio/storage-scan-agents";
 import { api, ApiError } from "@/lib/api/client";
 import type {
   AssetReplica,
@@ -212,6 +214,7 @@ export default function StorageCenterPage() {
   const [epDialogOpen, setEpDialogOpen] = React.useState(false);
   const [epForm, setEpForm] = React.useState<EndpointFormState>(EMPTY_EP);
   const [savingEp, setSavingEp] = React.useState(false);
+  const [scanTarget, setScanTarget] = React.useState<StorageEndpoint | null>(null);
 
   // Policy dialog
   const [polDialogOpen, setPolDialogOpen] = React.useState(false);
@@ -549,6 +552,15 @@ export default function StorageCenterPage() {
                         </Button>
                         <Button
                           variant="outline"
+                          size="sm"
+                          className="h-7 text-xs"
+                          onClick={() => setScanTarget(ep)}
+                        >
+                          <ScanSearch className="size-3.5" />
+                          原位扫描
+                        </Button>
+                        <Button
+                          variant="outline"
                           size="icon-sm"
                           className="size-7"
                           aria-label="编辑端点"
@@ -828,6 +840,13 @@ export default function StorageCenterPage() {
             </Table>
           </div>
         </section>
+      <StorageScanAgentsSection
+        endpoints={endpoints}
+        scanTarget={scanTarget}
+        onClearScanTarget={() => setScanTarget(null)}
+        onNotice={setNotice}
+        onError={setError}
+      />
       </main>
 
       {/* Endpoint Dialog */}

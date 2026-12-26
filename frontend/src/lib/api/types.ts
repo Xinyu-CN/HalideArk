@@ -407,6 +407,67 @@ export interface WatermarkTraceResponse {
   access_logs?: ShareAccessLog[];
 }
 
+export interface StorageScanJob {
+  id: string;
+  endpoint_id: string;
+  endpoint_name?: string;
+  prefix: string;
+  upload_source: string;
+  flatten_camera_dirs: boolean;
+  trigger_replication: boolean;
+  offload_compute: boolean;
+  status: string;
+  scanned_objects: number;
+  skipped_existing: number;
+  adopted_assets: number;
+  linked_replicas: number;
+  paired_live_photos: number;
+  queued_derivatives: number;
+  failed_count: number;
+  summary: string;
+  error_message?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+}
+
+export interface StorageScanRequest {
+  prefix?: string;
+  upload_source?: string;
+  flatten_camera_dirs?: boolean;
+  trigger_replication?: boolean;
+  offload_compute?: boolean;
+  min_age_seconds?: number;
+}
+
+export interface AgentNode {
+  id: string;
+  name: string;
+  hostname: string;
+  version: string;
+  capabilities: Record<string, unknown>;
+  status: "ONLINE" | "OFFLINE";
+  processed_count: number;
+  error_count: number;
+  current_task: string;
+  last_ip: string;
+  last_heartbeat_at: string;
+}
+
+export interface AgentToken {
+  id: string;
+  name: string;
+  token_prefix: string;
+  is_revoked: boolean;
+  last_used_at?: string | null;
+  created_at: string;
+}
+
+export interface AgentTokenIssued {
+  token: AgentToken;
+  plaintext: string;
+}
+
 export interface Paginated<T> {
   items: T[];
   total: number;

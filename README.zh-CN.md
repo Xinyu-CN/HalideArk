@@ -27,6 +27,33 @@ HalideArk 是一款面向个人摄影师的自托管暗房画廊与多存储影�
   - 纯 Go 实现的 **DWT-DCT + Reed-Solomon 频域盲水印**（`PSNR >= 38 dB`）可抗 `JPEG Q=70`、`WebP Q=75`、缩放与边缘裁剪，支持在后台 `/studio/watermark-trace` 无原图盲提取 `share_code` 并关联访问日志。
 - **多级目录树与多维联合检索**：基于 PostgreSQL 17 `ltree`（ASCII 确定性节点路径 + 精确 Unicode 显示名）与 `JSONB` GIN 索引，支持目录子树、媒体类型、上传源（`upload_source`）、器材/焦段/ISO/时间范围与多标签交集筛选，并支持上传时自动折叠 `DCIM`、`100MEDIA`、`100APPLE`、`PRIVATE/M4ROOT/CLIP` 等相机空壳目录。
 - **Noir 黑白灰暗房界面**：纯中性 `Zinc` 三层色阶（全局 `--radius: 0.75rem`，默认暗房深色，支持一键切换展厅浅色）、`react-photo-album` 100% 无裁切原始画幅排版、`ThumbHash` 模糊占位、`photoswipe` v5 暗房灯箱与全站 `tabular-nums` 等宽数字。
+- **存储池原位增量扫描纳管**：通过 SMB/NFS、`rclone` 或网盘客户端直接向 `local`、`s3`、`alist`/WebDAV 存储池拷贝文件后，在后台一键触发增量扫描，按路径与体积 `O(1)` 跳过历史文件、原位纳管新文件（不搬移/重写原文件）、自动配对 Live Photo，并支持横向备份到其他策略池或将缩略图计算卸载给远程 Agent。
+- **直连多存储采集与算力节点（`halideark-agent`）**：将独立守护进程部署在 NAS 或采集服务器上，通过控制面接口 `/api/v1/agent/bootstrap` 获取存储端点配置后**直连全部目标存储上传原片**（不绕行主站带宽），并在节点本地完成 `600px` 缩略图、`2048px` 预览图、`ThumbHash` 与 `ffmpeg` 视频封面提取以减轻主站 CPU 负担，内置持久化断点续传账本（`--state-file`）与后台分布式缩略图任务队列消费能力。
+
+## 直连存储 Agent 使用示例
+
+先在后台 `/studio/storage` 签发机器令牌，再运行 `halideark-agent`（或使用 `backend/Dockerfile.agent` 构建容器）：
+
+```bash
+# 一次性断点续传递归目录直传（直写全部目标存储 + 本地压缩派生图）
+halideark-agent push \
+  --server http://halideark.local:8080 \
+  --token ha_agt_xxx \
+  --source "Sony A7M4 Card 1" \
+  --state-file ./ingest-state.json \
+  --flatten-camera-dirs \
+  /mnt/sdcard/2026-trip
+
+# 常驻监听收件箱目录 + 消费主站卸载的缩略图计算任务
+halideark-agent daemon \
+  --server http://halideark.local:8080 \
+  --token ha_agt_xxx \
+  --watch-dir /mnt/incoming \
+  --settle-seconds 15 \
+  --compute-worker
+```
+
+如果本地/NAS 存储在 Agent 宿主机上的挂载路径与主站不同，可通过可重复参数 `--local-mount <端点名或ID>=/agent/mount/path` 进行映射。
 
 ## 系统架构
 
