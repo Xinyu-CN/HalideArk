@@ -1,0 +1,17 @@
+worktrees/
+.gocache/
+.gotmp/
+.gomodcache/
+node_modules/
+.next/
+data/
+dist/
+coverage/
+.env
+.env.local
+*.test
+*.out
+.DS_Store
+backend/server
+backend/luminavault-server
+frontend/tsconfig.tsbuildinfo

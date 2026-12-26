@@ -1,0 +1,2485 @@
+openapi: 3.1.0
+info:
+  title: LuminaVault API
+  version: 1.0.0
+  description: Headless RESTful API for personal photography gallery and multi-storage media asset management. Designed for Web and native SwiftUI clients.
+servers:
+  - url: /api/v1
+    description: Relative API base path
+tags:
+  - name: Health
+  - name: Auth
+  - name: Storage
+  - name: Folders
+  - name: Tags
+  - name: Assets
+  - name: Albums
+  - name: PublicGallery
+  - name: Shares
+  - name: PublicShares
+  - name: Watermark
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: lv_access_token
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+    HealthResponse:
+      type: object
+      required: [status, database, version]
+      properties:
+        status:
+          type: string
+        database:
+          type: string
+        version:
+          type: string
+    AdminUser:
+      type: object
+      required: [id, username]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+    RefreshRequest:
+      type: object
+      properties:
+        refresh_token:
+          type: string
+          description: Optional when refresh cookie is present.
+    AuthTokenResponse:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+        user:
+          $ref: '#/components/schemas/AdminUser'
+    EndpointType:
+      type: string
+      enum: [local, s3, alist]
+    ReplicaStatus:
+      type: string
+      enum: [SYNCING, HEALTHY, MISSING, SIZE_MISMATCH, HASH_CORRUPTED, FAILED]
+    MediaType:
+      type: string
+      enum: [PHOTO, LIVE_PHOTO, VIDEO]
+    ComponentType:
+      type: string
+      enum: [PRIMARY, LIVE_VIDEO]
+    ShareSourceType:
+      type: string
+      enum: [ASSETS, FOLDER, ALBUM]
+    ShareFolderMode:
+      type: string
+      enum: [DYNAMIC, SNAPSHOT]
+    ScrubJobType:
+      type: string
+      enum: [LIGHT_METADATA, DEEP_BLAKE3, HEAL]
+    ScrubJobStatus:
+      type: string
+      enum: [PENDING, RUNNING, COMPLETED, FAILED]
+    StorageEndpoint:
+      type: object
+      required: [id, name, driver_type, config, is_public_edge, is_default_write, is_enabled, read_priority, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        driver_type:
+          $ref: '#/components/schemas/EndpointType'
+        config:
+          type: object
+          additionalProperties: true
+        is_public_edge:
+          type: boolean
+        is_default_write:
+          type: boolean
+        is_enabled:
+          type: boolean
+        read_priority:
+          type: integer
+        status:
+          type: string
+          enum: [UNKNOWN, HEALTHY, DEGRADED, OFFLINE]
+        last_error:
+          type: string
+          nullable: true
+        last_tested_at:
+          type: string
+          format: date-time
+          nullable: true
+        replica_count:
+          type: integer
+        anomaly_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    StorageEndpointInput:
+      type: object
+      required: [name, driver_type, config]
+      properties:
+        name:
+          type: string
+        driver_type:
+          $ref: '#/components/schemas/EndpointType'
+        config:
+          type: object
+          additionalProperties: true
+        is_public_edge:
+          type: boolean
+        is_default_write:
+          type: boolean
+        is_enabled:
+          type: boolean
+        read_priority:
+          type: integer
+    StorageTestResult:
+      type: object
+      required: [ok, latency_ms, message]
+      properties:
+        ok:
+          type: boolean
+        latency_ms:
+          type: integer
+        message:
+          type: string
+    StoragePolicy:
+      type: object
+      required: [id, name, description, sync_endpoint_ids, async_endpoint_ids, is_default, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        sync_endpoint_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        async_endpoint_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        is_default:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    StoragePolicyInput:
+      type: object
+      required: [name, sync_endpoint_ids]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        sync_endpoint_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        async_endpoint_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        is_default:
+          type: boolean
+    ScrubJob:
+      type: object
+      required: [id, job_type, sample_rate, status, total_replicas, checked_replicas, healthy_count, anomaly_count, healed_count, failed_count, summary, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        job_type:
+          $ref: '#/components/schemas/ScrubJobType'
+        endpoint_id:
+          type: string
+          format: uuid
+          nullable: true
+        sample_rate:
+          type: number
+        status:
+          $ref: '#/components/schemas/ScrubJobStatus'
+        total_replicas:
+          type: integer
+        checked_replicas:
+          type: integer
+        healthy_count:
+          type: integer
+        anomaly_count:
+          type: integer
+        healed_count:
+          type: integer
+        failed_count:
+          type: integer
+        summary:
+          type: string
+        error_message:
+          type: string
+          nullable: true
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    ScrubTriggerRequest:
+      type: object
+      required: [job_type]
+      properties:
+        job_type:
+          type: string
+          enum: [LIGHT_METADATA, DEEP_BLAKE3]
+        endpoint_id:
+          type: string
+          format: uuid
+          nullable: true
+        sample_rate:
+          type: number
+          minimum: 0.01
+          maximum: 1.0
+    HealRequest:
+      type: object
+      properties:
+        replica_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+          nullable: true
+    Tag:
+      type: object
+      required: [id, name, asset_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        asset_count:
+          type: integer
+    FolderNode:
+      type: object
+      required: [id, name, display_path, tree_path, asset_count, children]
+      properties:
+        id:
+          type: string
+          format: uuid
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        name:
+          type: string
+        display_path:
+          type: string
+        tree_path:
+          type: string
+        asset_count:
+          type: integer
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/FolderNode'
+    FolderCreateRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+    FolderRenameRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+    AssetReplica:
+      type: object
+      required: [id, asset_id, endpoint_id, endpoint_name, driver_type, component_type, storage_rel_path, expected_blake3, expected_size, status, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        asset_id:
+          type: string
+          format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+        endpoint_name:
+          type: string
+        driver_type:
+          $ref: '#/components/schemas/EndpointType'
+        component_type:
+          $ref: '#/components/schemas/ComponentType'
+        storage_rel_path:
+          type: string
+        expected_blake3:
+          type: string
+        expected_size:
+          type: integer
+          format: int64
+        actual_size:
+          type: integer
+          format: int64
+          nullable: true
+        status:
+          $ref: '#/components/schemas/ReplicaStatus'
+        error_message:
+          type: string
+          nullable: true
+        last_verified_at:
+          type: string
+          format: date-time
+          nullable: true
+        last_deep_verified_at:
+          type: string
+          format: date-time
+          nullable: true
+        asset_filename:
+          type: string
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+    Asset:
+      type: object
+      required: [id, media_type, original_filename, original_rel_path, primary_blake3, mime_type, file_size, width, height, thumbhash, thumb_ready, preview_ready, upload_source, is_public, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        folder_id:
+          type: string
+          format: uuid
+          nullable: true
+        folder_path:
+          type: string
+          nullable: true
+        media_type:
+          $ref: '#/components/schemas/MediaType'
+        original_filename:
+          type: string
+        original_rel_path:
+          type: string
+        primary_blake3:
+          type: string
+        live_video_blake3:
+          type: string
+          nullable: true
+        live_content_id:
+          type: string
+          nullable: true
+        live_video_filename:
+          type: string
+          nullable: true
+        mime_type:
+          type: string
+        live_video_mime_type:
+          type: string
+          nullable: true
+        file_size:
+          type: integer
+          format: int64
+        live_video_size:
+          type: integer
+          format: int64
+          nullable: true
+        width:
+          type: integer
+        height:
+          type: integer
+        duration_ms:
+          type: integer
+          nullable: true
+        video_codec:
+          type: string
+          nullable: true
+        fps:
+          type: number
+          nullable: true
+        thumbhash:
+          type: string
+        thumb_ready:
+          type: boolean
+        preview_ready:
+          type: boolean
+        public_edge_url:
+          type: string
+          nullable: true
+        public_edge_thumb_url:
+          type: string
+          nullable: true
+        upload_source:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        captured_at:
+          type: string
+          format: date-time
+          nullable: true
+        camera_make:
+          type: string
+          nullable: true
+        camera_model:
+          type: string
+          nullable: true
+        lens_model:
+          type: string
+          nullable: true
+        focal_length_mm:
+          type: number
+          nullable: true
+        aperture:
+          type: number
+          nullable: true
+        shutter_speed:
+          type: string
+          nullable: true
+        iso:
+          type: integer
+          nullable: true
+        gps_lat:
+          type: number
+          nullable: true
+        gps_lon:
+          type: number
+          nullable: true
+        exif_raw:
+          type: object
+          additionalProperties: true
+        is_public:
+          type: boolean
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tag'
+        replicas:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetReplica'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PublicAsset:
+      type: object
+      required: [id, media_type, original_filename, width, height, thumbhash, thumb_url, media_url, allow_original, allow_download]
+      properties:
+        id:
+          type: string
+          format: uuid
+        folder_path:
+          type: string
+          nullable: true
+        media_type:
+          $ref: '#/components/schemas/MediaType'
+        original_filename:
+          type: string
+        width:
+          type: integer
+        height:
+          type: integer
+        duration_ms:
+          type: integer
+          nullable: true
+        video_codec:
+          type: string
+          nullable: true
+        fps:
+          type: number
+          nullable: true
+        thumbhash:
+          type: string
+        title:
+          type: string
+        captured_at:
+          type: string
+          format: date-time
+          nullable: true
+        camera_make:
+          type: string
+          nullable: true
+        camera_model:
+          type: string
+          nullable: true
+        lens_model:
+          type: string
+          nullable: true
+        focal_length_mm:
+          type: number
+          nullable: true
+        aperture:
+          type: number
+          nullable: true
+        shutter_speed:
+          type: string
+          nullable: true
+        iso:
+          type: integer
+          nullable: true
+        file_size:
+          type: integer
+          format: int64
+        thumb_url:
+          type: string
+        media_url:
+          type: string
+        live_video_url:
+          type: string
+          nullable: true
+        download_url:
+          type: string
+          nullable: true
+        allow_original:
+          type: boolean
+        allow_download:
+          type: boolean
+    PrecheckRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [blake3]
+            properties:
+              blake3:
+                type: string
+              filename:
+                type: string
+              rel_path:
+                type: string
+    PrecheckResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            required: [blake3, exists]
+            properties:
+              blake3:
+                type: string
+              exists:
+                type: boolean
+              asset_id:
+                type: string
+                format: uuid
+                nullable: true
+    UploadBatchRequest:
+      type: object
+      properties:
+        upload_source:
+          type: string
+        flatten_camera_dirs:
+          type: boolean
+        policy_id:
+          type: string
+          format: uuid
+          nullable: true
+        endpoint_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+    UploadBatchResponse:
+      type: object
+      required: [batch_id, status, total_files, paired_live_photos]
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        total_files:
+          type: integer
+        paired_live_photos:
+          type: integer
+    BatchTagsRequest:
+      type: object
+      required: [asset_ids]
+      properties:
+        asset_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        add_tags:
+          type: array
+          items:
+            type: string
+        remove_tags:
+          type: array
+          items:
+            type: string
+    BatchUpdateRequest:
+      type: object
+      required: [asset_ids]
+      properties:
+        asset_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        is_public:
+          type: boolean
+          nullable: true
+        folder_id:
+          type: string
+          format: uuid
+          nullable: true
+        upload_source:
+          type: string
+          nullable: true
+    Album:
+      type: object
+      required: [id, slug, title, description, is_public, allow_original, enable_visible_watermark, watermark_text, sort_order, asset_count, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        cover_asset_id:
+          type: string
+          format: uuid
+          nullable: true
+        cover_thumb_url:
+          type: string
+          nullable: true
+        is_public:
+          type: boolean
+        allow_original:
+          type: boolean
+        enable_visible_watermark:
+          type: boolean
+        watermark_text:
+          type: string
+        sort_order:
+          type: integer
+        asset_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    AlbumInput:
+      type: object
+      required: [slug, title]
+      properties:
+        slug:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        cover_asset_id:
+          type: string
+          format: uuid
+          nullable: true
+        is_public:
+          type: boolean
+        allow_original:
+          type: boolean
+        enable_visible_watermark:
+          type: boolean
+        watermark_text:
+          type: string
+        sort_order:
+          type: integer
+    ShareLink:
+      type: object
+      required: [id, token, share_code, title, remark, source_type, has_password, view_count, enable_visible_watermark, watermark_text, enable_blind_watermark, allow_original, allow_download, is_revoked, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        token:
+          type: string
+        share_code:
+          type: string
+        title:
+          type: string
+        remark:
+          type: string
+        source_type:
+          $ref: '#/components/schemas/ShareSourceType'
+        folder_id:
+          type: string
+          format: uuid
+          nullable: true
+        folder_path:
+          type: string
+          nullable: true
+        folder_mode:
+          $ref: '#/components/schemas/ShareFolderMode'
+          nullable: true
+        album_id:
+          type: string
+          format: uuid
+          nullable: true
+        album_title:
+          type: string
+          nullable: true
+        has_password:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        max_views:
+          type: integer
+          nullable: true
+        view_count:
+          type: integer
+        enable_visible_watermark:
+          type: boolean
+        watermark_text:
+          type: string
+        enable_blind_watermark:
+          type: boolean
+        allow_original:
+          type: boolean
+        allow_download:
+          type: boolean
+        is_revoked:
+          type: boolean
+        asset_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ShareLinkInput:
+      type: object
+      required: [title, source_type]
+      properties:
+        title:
+          type: string
+        remark:
+          type: string
+        source_type:
+          $ref: '#/components/schemas/ShareSourceType'
+        folder_id:
+          type: string
+          format: uuid
+          nullable: true
+        folder_mode:
+          $ref: '#/components/schemas/ShareFolderMode'
+          nullable: true
+        album_id:
+          type: string
+          format: uuid
+          nullable: true
+        asset_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        password:
+          type: string
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        max_views:
+          type: integer
+          nullable: true
+        enable_visible_watermark:
+          type: boolean
+        watermark_text:
+          type: string
+        enable_blind_watermark:
+          type: boolean
+        allow_original:
+          type: boolean
+        allow_download:
+          type: boolean
+    ShareAccessLog:
+      type: object
+      required: [id, share_id, action, ip_address, user_agent, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        share_id:
+          type: string
+          format: uuid
+        action:
+          type: string
+        asset_id:
+          type: string
+          format: uuid
+          nullable: true
+        ip_address:
+          type: string
+        user_agent:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    PublicShareInfo:
+      type: object
+      required: [token, title, source_type, requires_password, unlocked, allow_original, allow_download, enable_visible_watermark, enable_blind_watermark, asset_count]
+      properties:
+        token:
+          type: string
+        title:
+          type: string
+        source_type:
+          $ref: '#/components/schemas/ShareSourceType'
+        folder_path:
+          type: string
+          nullable: true
+        requires_password:
+          type: boolean
+        unlocked:
+          type: boolean
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        allow_original:
+          type: boolean
+        allow_download:
+          type: boolean
+        enable_visible_watermark:
+          type: boolean
+        enable_blind_watermark:
+          type: boolean
+        asset_count:
+          type: integer
+        subfolders:
+          type: array
+          items:
+            type: object
+            required: [path, name, count]
+            properties:
+              path:
+                type: string
+              name:
+                type: string
+              count:
+                type: integer
+    WatermarkTraceResponse:
+      type: object
+      required: [found, confidence, method, corrected_symbols]
+      properties:
+        found:
+          type: boolean
+        share_code:
+          type: string
+          nullable: true
+        confidence:
+          type: number
+        method:
+          type: string
+        corrected_symbols:
+          type: integer
+        offset_x:
+          type: integer
+        offset_y:
+          type: integer
+        scale:
+          type: number
+        share_link:
+          $ref: '#/components/schemas/ShareLink'
+          nullable: true
+        access_logs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShareAccessLog'
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated session tokens and cookies
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshToken
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Refreshed tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '204':
+          description: Logged out
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Current administrator profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+  /storage/endpoints:
+    get:
+      tags: [Storage]
+      operationId: listStorageEndpoints
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: List of configured storage endpoints
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StorageEndpoint'
+    post:
+      tags: [Storage]
+      operationId: createStorageEndpoint
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StorageEndpointInput'
+      responses:
+        '201':
+          description: Created endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageEndpoint'
+  /storage/endpoints/{endpointId}:
+    patch:
+      tags: [Storage]
+      operationId: updateStorageEndpoint
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StorageEndpointInput'
+      responses:
+        '200':
+          description: Updated endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageEndpoint'
+    delete:
+      tags: [Storage]
+      operationId: deleteStorageEndpoint
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted endpoint
+  /storage/endpoints/{endpointId}/test:
+    post:
+      tags: [Storage]
+      operationId: testStorageEndpoint
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Connectivity test result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageTestResult'
+  /storage/policies:
+    get:
+      tags: [Storage]
+      operationId: listStoragePolicies
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Storage policies
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StoragePolicy'
+    post:
+      tags: [Storage]
+      operationId: createStoragePolicy
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoragePolicyInput'
+      responses:
+        '201':
+          description: Created policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoragePolicy'
+  /storage/policies/{policyId}:
+    patch:
+      tags: [Storage]
+      operationId: updateStoragePolicy
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoragePolicyInput'
+      responses:
+        '200':
+          description: Updated policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StoragePolicy'
+    delete:
+      tags: [Storage]
+      operationId: deleteStoragePolicy
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted policy
+  /storage/anomalies:
+    get:
+      tags: [Storage]
+      operationId: listReplicaAnomalies
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: endpoint_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ReplicaStatus'
+      responses:
+        '200':
+          description: Anomalous replicas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AssetReplica'
+  /storage/scrub-jobs:
+    get:
+      tags: [Storage]
+      operationId: listScrubJobs
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Recent scrub and heal jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ScrubJob'
+    post:
+      tags: [Storage]
+      operationId: triggerScrubJob
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScrubTriggerRequest'
+      responses:
+        '202':
+          description: Scrub job started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScrubJob'
+  /storage/heal:
+    post:
+      tags: [Storage]
+      operationId: triggerHealJob
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HealRequest'
+      responses:
+        '202':
+          description: Heal job started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScrubJob'
+  /folders/tree:
+    get:
+      tags: [Folders]
+      operationId: getFolderTree
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Hierarchical folder tree
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FolderNode'
+  /folders:
+    post:
+      tags: [Folders]
+      operationId: createFolder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FolderCreateRequest'
+      responses:
+        '201':
+          description: Created folder
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderNode'
+  /folders/{folderId}:
+    patch:
+      tags: [Folders]
+      operationId: renameFolder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FolderRenameRequest'
+      responses:
+        '200':
+          description: Renamed folder
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FolderNode'
+    delete:
+      tags: [Folders]
+      operationId: deleteFolder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted folder
+  /folders/{folderId}/tags:
+    post:
+      tags: [Folders]
+      operationId: batchTagFolder
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                add_tags:
+                  type: array
+                  items:
+                    type: string
+                remove_tags:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Updated asset count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [affected_assets]
+                properties:
+                  affected_assets:
+                    type: integer
+  /folders/{folderId}/sync-physical:
+    post:
+      tags: [Folders]
+      operationId: syncFolderPhysicalPath
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Physical path synchronization summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [synced_replicas, skipped_replicas]
+                properties:
+                  synced_replicas:
+                    type: integer
+                  skipped_replicas:
+                    type: integer
+  /upload-sources:
+    get:
+      tags: [Assets]
+      operationId: listUploadSources
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Distinct upload sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+  /tags:
+    get:
+      tags: [Tags]
+      operationId: listTags
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: All tags with counts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Tag'
+    post:
+      tags: [Tags]
+      operationId: createTag
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+      responses:
+        '201':
+          description: Created tag
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tag'
+  /tags/{tagId}:
+    delete:
+      tags: [Tags]
+      operationId: deleteTag
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: tagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted tag
+  /assets/precheck:
+    post:
+      tags: [Assets]
+      operationId: precheckAssets
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrecheckRequest'
+      responses:
+        '200':
+          description: BLAKE3 deduplication check results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrecheckResponse'
+  /assets/upload-batches:
+    post:
+      tags: [Assets]
+      operationId: createUploadBatch
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadBatchRequest'
+      responses:
+        '201':
+          description: Created upload batch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadBatchResponse'
+  /assets/upload-batches/{batchId}/finalize:
+    post:
+      tags: [Assets]
+      operationId: finalizeUploadBatch
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Finalized upload batch summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadBatchResponse'
+  /assets/upload:
+    post:
+      tags: [Assets]
+      operationId: uploadAsset
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                motion_file:
+                  type: string
+                  format: binary
+                rel_path:
+                  type: string
+                batch_id:
+                  type: string
+                  format: uuid
+                upload_source:
+                  type: string
+                flatten_camera_dirs:
+                  type: boolean
+                policy_id:
+                  type: string
+                  format: uuid
+                endpoint_ids:
+                  type: string
+                  description: Comma-separated endpoint UUIDs overriding policy.
+                live_photo_pair_key:
+                  type: string
+                is_public:
+                  type: boolean
+      responses:
+        '201':
+          description: Uploaded or paired asset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+  /assets:
+    get:
+      tags: [Assets]
+      operationId: listAssets
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: folder_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: include_subfolders
+          in: query
+          schema:
+            type: boolean
+        - name: media_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/MediaType'
+        - name: upload_source
+          in: query
+          schema:
+            type: string
+        - name: tags
+          in: query
+          description: Comma-separated tag names for intersection filtering.
+          schema:
+            type: string
+        - name: camera_model
+          in: query
+          schema:
+            type: string
+        - name: lens_model
+          in: query
+          schema:
+            type: string
+        - name: focal_min
+          in: query
+          schema:
+            type: number
+        - name: focal_max
+          in: query
+          schema:
+            type: number
+        - name: iso_min
+          in: query
+          schema:
+            type: integer
+        - name: iso_max
+          in: query
+          schema:
+            type: integer
+        - name: captured_from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: captured_to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: is_public
+          in: query
+          schema:
+            type: boolean
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 60
+      responses:
+        '200':
+          description: Paginated assets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, page_size]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Asset'
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  page_size:
+                    type: integer
+  /assets/batch-tags:
+    post:
+      tags: [Assets]
+      operationId: batchTagAssets
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchTagsRequest'
+      responses:
+        '200':
+          description: Updated count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [affected_assets]
+                properties:
+                  affected_assets:
+                    type: integer
+  /assets/batch-update:
+    post:
+      tags: [Assets]
+      operationId: batchUpdateAssets
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchUpdateRequest'
+      responses:
+        '200':
+          description: Updated count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [affected_assets]
+                properties:
+                  affected_assets:
+                    type: integer
+  /assets/{assetId}:
+    get:
+      tags: [Assets]
+      operationId: getAsset
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Full asset metadata and replicas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+    patch:
+      tags: [Assets]
+      operationId: updateAsset
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                description:
+                  type: string
+                upload_source:
+                  type: string
+                folder_id:
+                  type: string
+                  format: uuid
+                  nullable: true
+                is_public:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated asset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+    delete:
+      tags: [Assets]
+      operationId: deleteAsset
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted asset record
+  /assets/{assetId}/thumb:
+    get:
+      tags: [Assets]
+      operationId: getAssetThumb
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 600px WebP thumbnail
+  /assets/{assetId}/media:
+    get:
+      tags: [Assets]
+      operationId: getAssetMedia
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: variant
+          in: query
+          schema:
+            type: string
+            enum: [preview, original, poster]
+            default: preview
+        - name: component
+          in: query
+          schema:
+            $ref: '#/components/schemas/ComponentType'
+            default: PRIMARY
+        - name: download
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Media stream
+        '206':
+          description: Partial content byte-range stream
+        '302':
+          description: Short-lived presigned S3 or AList direct URL
+  /albums:
+    get:
+      tags: [Albums]
+      operationId: listAlbums
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: All albums
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Album'
+    post:
+      tags: [Albums]
+      operationId: createAlbum
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlbumInput'
+      responses:
+        '201':
+          description: Created album
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Album'
+  /albums/{albumId}:
+    get:
+      tags: [Albums]
+      operationId: getAlbum
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: albumId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Album detail with assets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [album, assets]
+                properties:
+                  album:
+                    $ref: '#/components/schemas/Album'
+                  assets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Asset'
+    patch:
+      tags: [Albums]
+      operationId: updateAlbum
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: albumId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlbumInput'
+      responses:
+        '200':
+          description: Updated album
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Album'
+    delete:
+      tags: [Albums]
+      operationId: deleteAlbum
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: albumId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted album
+  /albums/{albumId}/items:
+    post:
+      tags: [Albums]
+      operationId: addAlbumItems
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: albumId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asset_ids]
+              properties:
+                asset_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '200':
+          description: Added count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added]
+                properties:
+                  added:
+                    type: integer
+    delete:
+      tags: [Albums]
+      operationId: removeAlbumItems
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: albumId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asset_ids]
+              properties:
+                asset_ids:
+                  type: array
+                  items:
+                    type: string
+                    format: uuid
+      responses:
+        '204':
+          description: Removed items
+  /public/gallery:
+    get:
+      tags: [PublicGallery]
+      operationId: getPublicGallery
+      parameters:
+        - name: media_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/MediaType'
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 60
+      responses:
+        '200':
+          description: Public showcase albums and assets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [albums, assets, total]
+                properties:
+                  albums:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Album'
+                  assets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicAsset'
+                  total:
+                    type: integer
+  /public/albums/{slug}:
+    get:
+      tags: [PublicGallery]
+      operationId: getPublicAlbum
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Public album detail and assets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [album, assets]
+                properties:
+                  album:
+                    $ref: '#/components/schemas/Album'
+                  assets:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicAsset'
+  /public/assets/{assetId}/thumb:
+    get:
+      tags: [PublicGallery]
+      operationId: getPublicAssetThumb
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Public thumbnail
+        '302':
+          description: Redirect to Public Edge CDN thumbnail
+  /public/assets/{assetId}/media:
+    get:
+      tags: [PublicGallery]
+      operationId: getPublicAssetMedia
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: component
+          in: query
+          schema:
+            $ref: '#/components/schemas/ComponentType'
+            default: PRIMARY
+        - name: album
+          in: query
+          schema:
+            type: string
+        - name: download
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Public preview or authorized original stream
+        '206':
+          description: Partial content range stream
+        '302':
+          description: Redirect to Public Edge CDN or presigned original URL
+  /shares:
+    get:
+      tags: [Shares]
+      operationId: listShares
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Configured share links
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ShareLink'
+    post:
+      tags: [Shares]
+      operationId: createShare
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShareLinkInput'
+      responses:
+        '201':
+          description: Created share link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareLink'
+  /shares/{shareId}:
+    get:
+      tags: [Shares]
+      operationId: getShareDetail
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Share link detail and recent access logs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [share, access_logs]
+                properties:
+                  share:
+                    $ref: '#/components/schemas/ShareLink'
+                  access_logs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ShareAccessLog'
+    patch:
+      tags: [Shares]
+      operationId: updateShare
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                remark:
+                  type: string
+                is_revoked:
+                  type: boolean
+                expires_at:
+                  type: string
+                  format: date-time
+                  nullable: true
+                max_views:
+                  type: integer
+                  nullable: true
+                allow_original:
+                  type: boolean
+                allow_download:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated share link
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareLink'
+    delete:
+      tags: [Shares]
+      operationId: deleteShare
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: shareId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted share link
+  /public/shares/{token}:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareInfo
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Share metadata and unlock status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicShareInfo'
+  /public/shares/{token}/unlock:
+    post:
+      tags: [PublicShares]
+      operationId: unlockPublicShare
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Unlocked share session cookie and token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unlocked, unlock_token]
+                properties:
+                  unlocked:
+                    type: boolean
+                  unlock_token:
+                    type: string
+  /public/shares/{token}/assets:
+    get:
+      tags: [PublicShares]
+      operationId: listPublicShareAssets
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: subfolder
+          in: query
+          schema:
+            type: string
+        - name: media_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/MediaType'
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 60
+      responses:
+        '200':
+          description: Shared assets and visible subfolders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, subfolders]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicAsset'
+                  total:
+                    type: integer
+                  subfolders:
+                    type: array
+                    items:
+                      type: object
+                      required: [path, name, count]
+                      properties:
+                        path:
+                          type: string
+                        name:
+                          type: string
+                        count:
+                          type: integer
+  /public/shares/{token}/assets/{assetId}/thumb:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareAssetThumb
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Share thumbnail
+  /public/shares/{token}/assets/{assetId}/media:
+    get:
+      tags: [PublicShares]
+      operationId: getPublicShareAssetMedia
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: component
+          in: query
+          schema:
+            $ref: '#/components/schemas/ComponentType'
+            default: PRIMARY
+        - name: download
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Watermarked share image or authorized original media stream
+        '206':
+          description: Partial content range stream
+        '302':
+          description: Short-lived presigned original URL
+  /watermark/extract:
+    post:
+      tags: [Watermark]
+      operationId: extractWatermark
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: Blind watermark extraction and share traceability result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WatermarkTraceResponse'
