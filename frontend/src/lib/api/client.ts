@@ -1,0 +1,397 @@
+import type {
+  AdminUser,
+  Album,
+  AlbumInput,
+  Asset,
+  AssetListParams,
+  AssetReplica,
+  AuthTokenResponse,
+  BatchTagsRequest,
+  BatchUpdateRequest,
+  ComponentType,
+  FolderNode,
+  HealRequest,
+  HealthResponse,
+  LoginRequest,
+  MediaType,
+  Paginated,
+  PrecheckRequest,
+  PrecheckResponse,
+  PublicAsset,
+  PublicShareInfo,
+  ReplicaStatus,
+  ScrubJob,
+  ScrubTriggerRequest,
+  ShareAccessLog,
+  ShareLink,
+  ShareLinkInput,
+  ShareLinkPatch,
+  ShareSubfolder,
+  StorageEndpoint,
+  StorageEndpointInput,
+  StoragePolicy,
+  StoragePolicyInput,
+  StorageTestResult,
+  Tag,
+  UploadBatchRequest,
+  UploadBatchResponse,
+  WatermarkTraceResponse,
+} from "./types";
+
+export const API_BASE = "/api/v1";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+type Query = Record<string, string | number | boolean | null | undefined>;
+
+function buildQuery(query?: Query): string {
+  if (!query) return "";
+  const usp = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    usp.set(key, String(value));
+  }
+  const text = usp.toString();
+  return text ? `?${text}` : "";
+}
+
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function attemptRefresh(): Promise<boolean> {
+  if (!refreshInFlight) {
+    refreshInFlight = fetch(`${API_BASE}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
+}
+
+async function toError(res: Response): Promise<ApiError> {
+  let code = "http_error";
+  let message = `HTTP ${res.status}`;
+  try {
+    const body = (await res.json()) as { error?: string; message?: string };
+    if (body.error) code = body.error;
+    if (body.message) message = body.message;
+  } catch {
+    // body is not JSON
+  }
+  return new ApiError(res.status, code, message);
+}
+
+interface RequestOptions {
+  method?: string;
+  query?: Query;
+  json?: unknown;
+  form?: FormData;
+  skipRefresh?: boolean;
+}
+
+async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  let body: BodyInit | undefined;
+  if (opts.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(opts.json);
+  } else if (opts.form) {
+    body = opts.form;
+  }
+  const url = `${API_BASE}${path}${buildQuery(opts.query)}`;
+  const send = () =>
+    fetch(url, {
+      method: opts.method ?? "GET",
+      credentials: "include",
+      headers,
+      body,
+    });
+  let res = await send();
+  if (res.status === 401 && !opts.skipRefresh && !path.startsWith("/auth/")) {
+    if (await attemptRefresh()) {
+      res = await send();
+    }
+  }
+  if (!res.ok) throw await toError(res);
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export interface UploadFileInput {
+  file: File;
+  motionFile?: File;
+  relPath?: string;
+  batchId?: string;
+  uploadSource?: string;
+  flattenCameraDirs?: boolean;
+  policyId?: string;
+  endpointIds?: string[];
+  livePhotoPairKey?: string;
+  isPublic?: boolean;
+}
+
+function xhrUpload(
+  input: UploadFileInput,
+  onProgress: (loaded: number, total: number) => void,
+): Promise<Asset> {
+  return new Promise<Asset>((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", input.file, input.file.name);
+    if (input.motionFile) form.append("motion_file", input.motionFile, input.motionFile.name);
+    if (input.relPath) form.append("rel_path", input.relPath);
+    if (input.batchId) form.append("batch_id", input.batchId);
+    if (input.uploadSource) form.append("upload_source", input.uploadSource);
+    if (input.flattenCameraDirs !== undefined)
+      form.append("flatten_camera_dirs", String(input.flattenCameraDirs));
+    if (input.policyId) form.append("policy_id", input.policyId);
+    if (input.endpointIds && input.endpointIds.length > 0)
+      form.append("endpoint_ids", input.endpointIds.join(","));
+    if (input.livePhotoPairKey) form.append("live_photo_pair_key", input.livePhotoPairKey);
+    if (input.isPublic !== undefined) form.append("is_public", String(input.isPublic));
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}/assets/upload`);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded, event.total);
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network_error", "Network request failed."));
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as Asset);
+        } catch {
+          reject(new ApiError(xhr.status, "invalid_response", "Response is not valid JSON."));
+        }
+        return;
+      }
+      let code = "http_error";
+      let message = `HTTP ${xhr.status}`;
+      try {
+        const parsed = JSON.parse(xhr.responseText) as { error?: string; message?: string };
+        if (parsed.error) code = parsed.error;
+        if (parsed.message) message = parsed.message;
+      } catch {
+        // ignore
+      }
+      reject(new ApiError(xhr.status, code, message));
+    };
+    xhr.send(form);
+  });
+}
+
+async function uploadAsset(
+  input: UploadFileInput,
+  onProgress: (loaded: number, total: number) => void,
+): Promise<Asset> {
+  try {
+    return await xhrUpload(input, onProgress);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401 && (await attemptRefresh())) {
+      return xhrUpload(input, onProgress);
+    }
+    throw err;
+  }
+}
+
+export type MediaVariant = "preview" | "original" | "poster";
+
+export const api = {
+  // Health
+  getHealth: () => request<HealthResponse>("/health"),
+
+  // Auth
+  login: (body: LoginRequest) =>
+    request<AuthTokenResponse>("/auth/login", { method: "POST", json: body, skipRefresh: true }),
+  refreshToken: (refreshToken?: string) =>
+    request<AuthTokenResponse>("/auth/refresh", {
+      method: "POST",
+      json: refreshToken ? { refresh_token: refreshToken } : {},
+      skipRefresh: true,
+    }),
+  logout: () => request<void>("/auth/logout", { method: "POST", skipRefresh: true }),
+  getCurrentUser: () => request<AdminUser>("/auth/me"),
+
+  // Storage
+  listStorageEndpoints: () => request<StorageEndpoint[]>("/storage/endpoints"),
+  createStorageEndpoint: (body: StorageEndpointInput) =>
+    request<StorageEndpoint>("/storage/endpoints", { method: "POST", json: body }),
+  updateStorageEndpoint: (id: string, body: StorageEndpointInput) =>
+    request<StorageEndpoint>(`/storage/endpoints/${id}`, { method: "PATCH", json: body }),
+  deleteStorageEndpoint: (id: string) =>
+    request<void>(`/storage/endpoints/${id}`, { method: "DELETE" }),
+  testStorageEndpoint: (id: string) =>
+    request<StorageTestResult>(`/storage/endpoints/${id}/test`, { method: "POST" }),
+  listStoragePolicies: () => request<StoragePolicy[]>("/storage/policies"),
+  createStoragePolicy: (body: StoragePolicyInput) =>
+    request<StoragePolicy>("/storage/policies", { method: "POST", json: body }),
+  updateStoragePolicy: (id: string, body: StoragePolicyInput) =>
+    request<StoragePolicy>(`/storage/policies/${id}`, { method: "PATCH", json: body }),
+  deleteStoragePolicy: (id: string) =>
+    request<void>(`/storage/policies/${id}`, { method: "DELETE" }),
+  listReplicaAnomalies: (query?: { endpoint_id?: string; status?: ReplicaStatus }) =>
+    request<AssetReplica[]>("/storage/anomalies", { query }),
+  listScrubJobs: () => request<ScrubJob[]>("/storage/scrub-jobs"),
+  triggerScrubJob: (body: ScrubTriggerRequest) =>
+    request<ScrubJob>("/storage/scrub-jobs", { method: "POST", json: body }),
+  triggerHealJob: (body?: HealRequest) =>
+    request<ScrubJob>("/storage/heal", { method: "POST", json: body ?? {} }),
+
+  // Folders
+  getFolderTree: () => request<FolderNode[]>("/folders/tree"),
+  createFolder: (path: string) =>
+    request<FolderNode>("/folders", { method: "POST", json: { path } }),
+  renameFolder: (id: string, name: string) =>
+    request<FolderNode>(`/folders/${id}`, { method: "PATCH", json: { name } }),
+  deleteFolder: (id: string) => request<void>(`/folders/${id}`, { method: "DELETE" }),
+  batchTagFolder: (id: string, body: { add_tags?: string[]; remove_tags?: string[] }) =>
+    request<{ affected_assets: number }>(`/folders/${id}/tags`, { method: "POST", json: body }),
+  syncFolderPhysicalPath: (id: string) =>
+    request<{ synced_replicas: number; skipped_replicas: number }>(
+      `/folders/${id}/sync-physical`,
+      { method: "POST" },
+    ),
+
+  // Upload sources and tags
+  listUploadSources: () => request<string[]>("/upload-sources"),
+  listTags: () => request<Tag[]>("/tags"),
+  createTag: (name: string) => request<Tag>("/tags", { method: "POST", json: { name } }),
+  deleteTag: (id: string) => request<void>(`/tags/${id}`, { method: "DELETE" }),
+
+  // Assets
+  precheckAssets: (body: PrecheckRequest) =>
+    request<PrecheckResponse>("/assets/precheck", { method: "POST", json: body }),
+  createUploadBatch: (body?: UploadBatchRequest) =>
+    request<UploadBatchResponse>("/assets/upload-batches", { method: "POST", json: body ?? {} }),
+  finalizeUploadBatch: (batchId: string) =>
+    request<UploadBatchResponse>(`/assets/upload-batches/${batchId}/finalize`, {
+      method: "POST",
+    }),
+  uploadAsset,
+  listAssets: (params?: AssetListParams) =>
+    request<Paginated<Asset>>("/assets", { query: params as Query | undefined }),
+  batchTagAssets: (body: BatchTagsRequest) =>
+    request<{ affected_assets: number }>("/assets/batch-tags", { method: "POST", json: body }),
+  batchUpdateAssets: (body: BatchUpdateRequest) =>
+    request<{ affected_assets: number }>("/assets/batch-update", { method: "POST", json: body }),
+  getAsset: (id: string) => request<Asset>(`/assets/${id}`),
+  updateAsset: (
+    id: string,
+    body: {
+      title?: string;
+      description?: string;
+      upload_source?: string;
+      folder_id?: string | null;
+      is_public?: boolean;
+    },
+  ) => request<Asset>(`/assets/${id}`, { method: "PATCH", json: body }),
+  deleteAsset: (id: string) => request<void>(`/assets/${id}`, { method: "DELETE" }),
+
+  // Albums
+  listAlbums: () => request<Album[]>("/albums"),
+  createAlbum: (body: AlbumInput) => request<Album>("/albums", { method: "POST", json: body }),
+  getAlbum: (id: string) => request<{ album: Album; assets: Asset[] }>(`/albums/${id}`),
+  updateAlbum: (id: string, body: AlbumInput) =>
+    request<Album>(`/albums/${id}`, { method: "PATCH", json: body }),
+  deleteAlbum: (id: string) => request<void>(`/albums/${id}`, { method: "DELETE" }),
+  addAlbumItems: (id: string, assetIds: string[]) =>
+    request<{ added: number }>(`/albums/${id}/items`, {
+      method: "POST",
+      json: { asset_ids: assetIds },
+    }),
+  removeAlbumItems: (id: string, assetIds: string[]) =>
+    request<void>(`/albums/${id}/items`, { method: "DELETE", json: { asset_ids: assetIds } }),
+
+  // Public gallery
+  getPublicGallery: (query?: { media_type?: MediaType; page?: number; page_size?: number }) =>
+    request<{ albums: Album[]; assets: PublicAsset[]; total: number }>("/public/gallery", {
+      query,
+    }),
+  getPublicAlbum: (slug: string) =>
+    request<{ album: Album; assets: PublicAsset[] }>(`/public/albums/${encodeURIComponent(slug)}`),
+
+  // Shares
+  listShares: () => request<ShareLink[]>("/shares"),
+  createShare: (body: ShareLinkInput) =>
+    request<ShareLink>("/shares", { method: "POST", json: body }),
+  getShareDetail: (id: string) =>
+    request<{ share: ShareLink; access_logs: ShareAccessLog[] }>(`/shares/${id}`),
+  updateShare: (id: string, body: ShareLinkPatch) =>
+    request<ShareLink>(`/shares/${id}`, { method: "PATCH", json: body }),
+  deleteShare: (id: string) => request<void>(`/shares/${id}`, { method: "DELETE" }),
+
+  // Public shares
+  getPublicShareInfo: (token: string) =>
+    request<PublicShareInfo>(`/public/shares/${encodeURIComponent(token)}`),
+  unlockPublicShare: (token: string, password: string) =>
+    request<{ unlocked: boolean; unlock_token: string }>(
+      `/public/shares/${encodeURIComponent(token)}/unlock`,
+      { method: "POST", json: { password } },
+    ),
+  listPublicShareAssets: (
+    token: string,
+    query?: { subfolder?: string; media_type?: MediaType; page?: number; page_size?: number },
+  ) =>
+    request<{ items: PublicAsset[]; total: number; subfolders: ShareSubfolder[] }>(
+      `/public/shares/${encodeURIComponent(token)}/assets`,
+      { query },
+    ),
+
+  // Watermark
+  extractWatermark: (file: File) => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return request<WatermarkTraceResponse>("/watermark/extract", { method: "POST", form });
+  },
+};
+
+// URL builders for binary endpoints (streamed or redirected by the Go backend).
+export const urls = {
+  assetThumb: (id: string) => `${API_BASE}/assets/${id}/thumb`,
+  assetMedia: (
+    id: string,
+    opts?: { variant?: MediaVariant; component?: ComponentType; download?: boolean },
+  ) =>
+    `${API_BASE}/assets/${id}/media${buildQuery({
+      variant: opts?.variant,
+      component: opts?.component,
+      download: opts?.download ? true : undefined,
+    })}`,
+  publicAssetThumb: (id: string) => `${API_BASE}/public/assets/${id}/thumb`,
+  publicAssetMedia: (
+    id: string,
+    opts?: { component?: ComponentType; album?: string; download?: boolean },
+  ) =>
+    `${API_BASE}/public/assets/${id}/media${buildQuery({
+      component: opts?.component,
+      album: opts?.album,
+      download: opts?.download ? true : undefined,
+    })}`,
+  shareAssetThumb: (token: string, id: string) =>
+    `${API_BASE}/public/shares/${encodeURIComponent(token)}/assets/${id}/thumb`,
+  shareAssetMedia: (
+    token: string,
+    id: string,
+    opts?: { component?: ComponentType; download?: boolean },
+  ) =>
+    `${API_BASE}/public/shares/${encodeURIComponent(token)}/assets/${id}/media${buildQuery({
+      component: opts?.component,
+      download: opts?.download ? true : undefined,
+    })}`,
+};
