@@ -14,8 +14,13 @@ import (
 	"luminavault/backend/internal/auth"
 	"luminavault/backend/internal/cache"
 	"luminavault/backend/internal/config"
+	"luminavault/backend/internal/domain"
+	"luminavault/backend/internal/mediapipe"
 	"luminavault/backend/internal/repo"
+	"luminavault/backend/internal/scrubber"
 	"luminavault/backend/internal/service"
+	"luminavault/backend/internal/storage"
+	"luminavault/backend/internal/watermark"
 )
 
 func main() {
@@ -69,7 +74,16 @@ func run() error {
 	store := repo.NewStore(pool)
 	tokens := auth.NewManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 
-	// Phase 3 integration swaps these stubs with concrete mediapipe, watermark, storage, and scrubber constructors.
+	var services *service.Services
+	replicator := storage.NewAsyncReplicationManager(
+		storage.NewDriver,
+		func(cbCtx context.Context, task domain.ReplicationTask, status domain.ReplicaStatus, actualSize *int64, errMsg string) error {
+			return services.Storage.HandleReplicationCallback(cbCtx, task, status, actualSize, errMsg)
+		},
+		cfg.ReplicationConcurrency,
+		cfg.ReplicationQueueSize,
+	)
+
 	svcDeps := service.Dependencies{
 		Config:          cfg,
 		Store:           store,
@@ -79,17 +93,17 @@ func run() error {
 		ShareLimiter:    cache.NewRateLimiter(cfg.ShareUnlockRateLimit, cfg.ShareUnlockRateWindow),
 		ShareLRU:        shareLRU,
 		Derivatives:     derivatives,
-		MediaProcessor:  unconfiguredMediaProcessor{},
-		LivePhotoPairer: noopPairer{},
-		Watermarker:     unconfiguredWatermarker{},
-		DriverBuilder:   unconfiguredDriverBuilder,
-		PathResolver:    passthroughPathResolver{},
-		Replicator:      noopReplicator{},
-		Scrubber:        unconfiguredScrubber{},
+		MediaProcessor:  mediapipe.New(),
+		LivePhotoPairer: mediapipe.NewLivePhotoPairer(),
+		Watermarker:     watermark.New(),
+		DriverBuilder:   storage.NewDriver,
+		PathResolver:    storage.RelativePathResolver{},
+		Replicator:      replicator,
+		Scrubber:        scrubber.New(storage.NewDriver),
 	}
-	services := service.NewServices(svcDeps)
-	svcDeps.Replicator.Start(ctx)
-	defer svcDeps.Replicator.Stop()
+	services = service.NewServices(svcDeps)
+	replicator.Start(ctx)
+	defer replicator.Stop()
 	services.Storage.StartLightScrubScheduler(ctx, cfg.ScrubLightInterval)
 
 	srv := &http.Server{
