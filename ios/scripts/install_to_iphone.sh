@@ -3,8 +3,7 @@ set -euo pipefail
 
 # Build, sign, install, and launch HalideArkApp directly on a connected physical iPhone
 # using Apple's official xcodebuild + CoreDevice devicectl toolchain.
-# This also works when the connected iPhone runs a newer iOS version (for example iOS 27.3)
-# than the installed Xcode GUI debugger disk image (for example Xcode 26.6).
+# Works on macOS 26 + Xcode 26.6 targeting iOS 27.3 without upgrading macOS or Xcode.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 IOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -14,17 +13,19 @@ TEAM_ID="${DEVELOPMENT_TEAM:-}"
 BUNDLE_ID="${PRODUCT_BUNDLE_IDENTIFIER:-com.halideark.app}"
 DEVICE_ID="${IPHONE_DEVICE_ID:-}"
 CONFIG="Release"
+EXPORT_UNSIGNED_IPA="false"
 
 usage() {
   cat <<'EOF'
-Usage: ./ios/scripts/install_to_iphone.sh --team <APPLE_TEAM_ID> [--bundle-id <id>] [--device <udid-or-name>] [--debug]
+Usage: ./ios/scripts/install_to_iphone.sh [options]
 
 Options:
-  --team <id>       10-character Apple Developer Team ID (or set DEVELOPMENT_TEAM env var).
-  --bundle-id <id>  Bundle identifier (default: com.halideark.app; override for Personal Team if needed).
-  --device <id>     Target iPhone CoreDevice identifier, UDID, or name (auto-detected if omitted).
-  --debug           Build Debug configuration instead of Release.
-  -h, --help        Show this help message.
+  --team <id>             10-character Apple Developer Team ID (auto-detected if signed in to Xcode).
+  --bundle-id <id>        Bundle identifier (default: com.halideark.app; override for Personal Team if needed).
+  --device <id>           Target iPhone CoreDevice identifier, UDID, or name (auto-detected if omitted).
+  --debug                 Build Debug configuration instead of Release.
+  --export-unsigned-ipa   Build unsigned arm64 Release HalideArk.ipa into ios/build/HalideArk.ipa (for Sideloadly/AltStore).
+  -h, --help              Show this help message.
 EOF
 }
 
@@ -46,6 +47,10 @@ while [[ $# -gt 0 ]]; do
       CONFIG="Debug"
       shift
       ;;
+    --export-unsigned-ipa)
+      EXPORT_UNSIGNED_IPA="true"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -58,10 +63,59 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+SYMROOT_DIR="$IOS_DIR/.derivedData/DeviceProducts"
+OBJROOT_DIR="$IOS_DIR/.derivedData/DeviceIntermediates"
+
+if [[ "$EXPORT_UNSIGNED_IPA" == "true" ]]; then
+  echo "Building unsigned arm64 Release HalideArkApp.app..."
+  xcodebuild \
+    -project "$IOS_DIR/HalideArkApp.xcodeproj" \
+    -target HalideArkApp \
+    -sdk iphoneos \
+    -configuration "$CONFIG" \
+    CODE_SIGNING_ALLOWED=NO \
+    PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+    SYMROOT="$SYMROOT_DIR" \
+    OBJROOT="$OBJROOT_DIR" \
+    build
+
+  APP_PATH="$SYMROOT_DIR/${CONFIG}-iphoneos/HalideArkApp.app"
+  if [[ ! -d "$APP_PATH" ]]; then
+    echo "Error: Built app bundle not found at $APP_PATH" >&2
+    exit 1
+  fi
+
+  OUT_DIR="$IOS_DIR/build"
+  STAGE_DIR="$(mktemp -d /tmp/halideark-ipa.XXXXXX)"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  mkdir -p "$OUT_DIR" "$STAGE_DIR/Payload"
+  cp -R "$APP_PATH" "$STAGE_DIR/Payload/HalideArkApp.app"
+  rm -f "$OUT_DIR/HalideArk.ipa"
+  (cd "$STAGE_DIR" && /usr/bin/zip -qry "$OUT_DIR/HalideArk.ipa" Payload)
+  echo "Exported unsigned IPA: $OUT_DIR/HalideArk.ipa"
+  exit 0
+fi
+
 if [[ -z "$TEAM_ID" ]]; then
-  echo "Error: Apple Development Team ID is required (--team <TEAM_ID> or DEVELOPMENT_TEAM)." >&2
-  echo "Tip: Open Xcode -> Settings -> Accounts to sign in with your Apple ID, then find your Team ID via:" >&2
-  echo "  security find-identity -v -p codesigning" >&2
+  TEAM_ID="$(security find-identity -v -p codesigning 2>/dev/null | python3 -c '
+import re, sys
+text = sys.stdin.read()
+for pat in (r"Apple Development:.*?\(([A-Z0-9]{10})\)", r"iPhone Developer:.*?\(([A-Z0-9]{10})\)"):
+    m = re.search(pat, text)
+    if m:
+        print(m.group(1))
+        break
+' || true)"
+fi
+
+if [[ -z "$TEAM_ID" ]]; then
+  TEAM_ID="$(defaults read com.apple.dt.Xcode IDEProvisioningTeamManagerLastSelectedTeamID 2>/dev/null || true)"
+fi
+
+if [[ -z "$TEAM_ID" ]]; then
+  echo "Error: No Apple Development Team ID detected on this Mac." >&2
+  echo "Open Xcode -> Settings -> Accounts -> + -> sign in with your Apple ID, then re-run this script." >&2
+  echo "Or pass --export-unsigned-ipa to build ios/build/HalideArk.ipa for Sideloadly / AltStore." >&2
   exit 1
 fi
 
@@ -79,9 +133,8 @@ for d in devices:
     props = d.get("deviceProperties", {})
     conn = d.get("connectionProperties", {})
     if hw.get("platform") == "iOS" and hw.get("deviceType") == "iPhone":
-        state = conn.get("tunnelState") or conn.get("pairingState") or ""
         score = 2 if conn.get("pairingState") == "paired" else 1
-        candidates.append((score, d.get("identifier", ""), props.get("name", ""), props.get("osVersionNumber", ""), state))
+        candidates.append((score, d.get("identifier", ""), props.get("name", "")))
 candidates.sort(reverse=True)
 if candidates:
     print(candidates[0][1])
@@ -99,9 +152,6 @@ echo "Target iPhone identifier: $DEVICE_ID"
 echo "Bundle ID: $BUNDLE_ID"
 echo "Team ID: $TEAM_ID"
 echo "Configuration: $CONFIG"
-
-SYMROOT_DIR="$IOS_DIR/.derivedData/DeviceProducts"
-OBJROOT_DIR="$IOS_DIR/.derivedData/DeviceIntermediates"
 
 xcodebuild \
   -project "$IOS_DIR/HalideArkApp.xcodeproj" \
@@ -127,6 +177,6 @@ xcrun devicectl device install app --device "$DEVICE_ID" "$APP_PATH"
 
 echo "Launching $BUNDLE_ID on iPhone..."
 xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID" || {
-  echo "App installed. If launch was blocked on first install with a free Personal Team:"
+  echo "App installed. On first install with a free Personal Team:"
   echo "  On iPhone open Settings -> General -> VPN & Device Management -> Trust your Apple ID, then open HalideArk."
 }
