@@ -15,3 +15,10 @@ coverage/
 backend/server
 backend/luminavault-server
 frontend/tsconfig.tsbuildinfo
+ios/.derivedData/
+ios/.build/
+ios/build/
+ios/HalideArkApp.xcodeproj/
+**/xcuserdata/
+*.xcuserstate
+

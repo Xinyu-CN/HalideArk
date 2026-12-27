@@ -1,0 +1,75 @@
+name: HalideArkApp
+options:
+  bundleIdPrefix: com.halideark
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  minimumXcodeGenVersion: "2.38.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  HalideArkApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: HalideArkApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.halideark.app
+        PRODUCT_NAME: HalideArkApp
+        INFOPLIST_KEY_CFBundleDisplayName: HalideArk
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "HalideArk reads original photos, Live Photos, and videos directly for lossless archival backup."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "HalideArk saves downloaded archival photos and videos to your Photos library."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "HalideArk connects to your self-hosted HalideArk server on the local network."
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: HalideArkApp/Info.plist
+      properties:
+        CFBundleDisplayName: HalideArk
+        NSPhotoLibraryUsageDescription: "HalideArk reads original photos, Live Photos, and videos directly for lossless archival backup."
+        NSPhotoLibraryAddUsageDescription: "HalideArk saves downloaded archival photos and videos to your Photos library."
+        NSLocalNetworkUsageDescription: "HalideArk connects to your self-hosted HalideArk server on the local network."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        UIBackgroundModes:
+          - processing
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.halideark.app.backup
+        UILaunchScreen:
+          UIColorName: ""
+  HalideArkAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HalideArkAppTests
+    dependencies:
+      - target: HalideArkApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.halideark.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/HalideArkApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HalideArkApp"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  HalideArkApp:
+    build:
+      targets:
+        HalideArkApp: all
+        HalideArkAppTests: [test]
+    test:
+      targets:
+        - HalideArkAppTests
