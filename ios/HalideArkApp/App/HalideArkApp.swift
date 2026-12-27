@@ -5,7 +5,17 @@ struct HalideArkApp: App {
     @State private var session: AppSessionViewModel
 
     init() {
-        let dependencies = AppDependencies.previewStub
+        let keychain = KeychainStore()
+        let api = HalideArkAPIClient(keychain: keychain)
+        let thumbCache = ThumbnailDiskCache()
+        let thumbHash = ThumbHashDecoder()
+        let uploadEngine: any UploadEngineProtocol = (try? UploadQueueCoordinator(api: api)) ?? StubUploadEngine()
+        let dependencies = AppDependencies(
+            api: api,
+            uploadEngine: uploadEngine,
+            thumbCache: thumbCache,
+            thumbHash: thumbHash
+        )
         dependencies.uploadEngine.registerBackgroundTask()
         _session = State(initialValue: AppSessionViewModel(dependencies: dependencies))
     }

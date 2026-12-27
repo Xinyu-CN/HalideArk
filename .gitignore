@@ -18,7 +18,6 @@ frontend/tsconfig.tsbuildinfo
 ios/.derivedData/
 ios/.build/
 ios/build/
-ios/HalideArkApp.xcodeproj/
 **/xcuserdata/
 *.xcuserstate
 

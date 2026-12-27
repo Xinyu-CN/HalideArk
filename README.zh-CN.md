@@ -4,7 +4,7 @@
 
 HalideArk 是一款面向个人摄影师的自托管暗房画廊与多存储影像资产管理系统，统一管理**静态照片、iPhone Live Photo 实况照片与独立视频**。
 
-系统遵循严格的无头（Headless）架构边界：100% 业务能力由 Golang 后端通过 OpenAPI 3.1 REST 接口（`contracts/openapi.yaml`）暴露，既驱动内置的 Next.js Web 客户端，也可直接对接未来基于 `swift-openapi-generator` 的原生 Swift / SwiftUI iOS 客户端。
+系统遵循严格的无头（Headless）架构边界：100% 业务能力由 Golang 后端通过 OpenAPI 3.1 REST 接口（`contracts/openapi.yaml`）暴露，同时驱动内置的 Next.js Web 客户端与原生 Swift 6 / SwiftUI iPhone 客户端（`ios/HalideArkApp`）。
 
 ## 核心特性
 
@@ -29,6 +29,10 @@ HalideArk 是一款面向个人摄影师的自托管暗房画廊与多存储影�
 - **Noir 黑白灰暗房界面**：纯中性 `Zinc` 三层色阶（全局 `--radius: 0.75rem`，默认暗房深色，支持一键切换展厅浅色）、`react-photo-album` 100% 无裁切原始画幅排版、`ThumbHash` 模糊占位、`photoswipe` v5 暗房灯箱与全站 `tabular-nums` 等宽数字。
 - **存储池原位增量扫描纳管**：通过 SMB/NFS、`rclone` 或网盘客户端直接向 `local`、`s3`、`alist`/WebDAV 存储池拷贝文件后，在后台一键触发增量扫描，按路径与体积 `O(1)` 跳过历史文件、原位纳管新文件（不搬移/重写原文件）、自动配对 Live Photo，并支持横向备份到其他策略池或将缩略图计算卸载给远程 Agent。
 - **直连多存储采集与算力节点（`halideark-agent`）**：将独立守护进程部署在 NAS 或采集服务器上，通过控制面接口 `/api/v1/agent/bootstrap` 获取存储端点配置后**直连全部目标存储上传原片**（不绕行主站带宽），并在节点本地完成 `600px` 缩略图、`2048px` 预览图、`ThumbHash` 与 `ffmpeg` 视频封面提取以减轻主站 CPU 负担，内置持久化断点续传账本（`--state-file`）与后台分布式缩略图任务队列消费能力。
+- **原生 SwiftUI iPhone 客户端（`ios/HalideArkApp`）**：100% Apple 原生 Swift 6 架构（开启 `SWIFT_STRICT_CONCURRENCY: complete`，iOS 17.0+，零第三方 UI 库），与 Web 端统一 `12pt` 连续曲率圆角 Noir 暗房视觉体系：
+  - **Keychain 鉴权与单飞并发续期**：凭据仅存系统 `Keychain`（严禁明文存 `UserDefaults`），内置 `TokenRefreshActor` 并发锁，多路请求同时遇到 `401` 时仅触发一次 `/api/v1/auth/refresh` 轮换令牌并无感重放原请求。
+  - **`PhotoKit` 无损原片与断点续传队列**：通过 `PHAssetResourceManager` 直接流式读取 `HEIC`/`JPG`/`Apple ProRAW (.DNG)`、Live Photo 原生双流（`.photo` + `.pairedVideo` `.MOV` 及 `ContentIdentifier`）和 4K 视频原始字节（严禁经 `UIImage` 重编码）；纯 Swift 流式 `BLAKE3` 哈希批量秒传预检（`/api/v1/assets/precheck`），`>= 16 MB` 大文件自动走分片断点续传（`/api/v1/assets/upload-sessions`），基于 `SwiftData` 持久化队列与已同步相簿索引，支持 Wi-Fi 增量相簿备份与 `BGProcessingTask` 后台传输。
+  - **暗房看图器与移动端治理**：支持顶栏一键切换 **`2K 快速预览 ⇄ 无损原片`** 与 `4.0x` 双指放大验焦、Live Photo 长按触觉反馈实况播放、`AVPlayer` 零转码 HMAC 签名流（`/api/v1/assets/{assetId}/signed-url` -> `/api/v1/media/stream/{assetId}` 严格 `HTTP 206 Partial Content`）、上滑 EXIF 与多存储副本面板、快捷创建加密/盲水印分享并唤起系统 `ShareLink`、一键轻量/深度 `BLAKE3` 巡检自愈与随身盲水印溯源提取。
 
 ## 直连存储 Agent 使用示例
 
@@ -60,7 +64,7 @@ halideark-agent daemon \
 ```mermaid
 flowchart LR
     Web["Next.js Web 前端 (App Router)"] -->|/api/v1 代理| API["Go 后端 (chi/v5 + pgx/v5)"]
-    IOS["原生 SwiftUI iOS 客户端 (预留)"] -->|/api/v1 Bearer JWT| API
+    IOS["原生 SwiftUI iOS 客户端 (HalideArkApp)"] -->|/api/v1 Bearer JWT + HMAC 签名流| API
     API --> PG["PostgreSQL 17 (ltree + JSONB GIN)"]
     API --> Mem["Go 进程内 TTL 缓存与限流"]
     API --> LRU["磁盘 LRU 动态水印缓存"]
@@ -81,19 +85,35 @@ flowchart LR
 │   ├── schema.sql            # 幂等 PostgreSQL 17 DDL
 │   └── openapi.yaml          # OpenAPI 3.1 接口规范
 ├── backend/
-│   ├── cmd/server/           # Go 服务端入口
+│   ├── cmd/
+│   │   ├── server/           # Go 服务端入口
+│   │   └── agent/            # 直连多存储采集与分布式算力节点 CLI
 │   ├── internal/
 │   │   ├── domain/           # 共享领域模型与核心接口
 │   │   ├── watermark/        # DWT-DCT + Reed-Solomon 盲水印引擎
 │   │   ├── mediapipe/        # libvips 压缩管线、ThumbHash、ffprobe/ffmpeg、Live Photo 配对
 │   │   ├── storage/          # local、s3、alist/WebDAV 驱动、路径解析、异步多副本复制
 │   │   ├── scrubber/         # 双层完整性巡检与流式自愈器
-│   │   ├── auth/             # 单管理员 bcrypt 与双模式 JWT/Cookie 鉴权
+│   │   ├── auth/             # 单管理员 bcrypt、双模式 JWT/Cookie 与 jti 单次轮换
 │   │   ├── cache/            # 内存 TTL 缓存、滑动窗口限流、有界磁盘 LRU
-│   │   ├── repo/             # PostgreSQL 17 仓储层与自动迁移
-│   │   ├── service/          # 上传管线、流量隔离分发、相册分享、存储治理、盲水印溯源
+│   │   ├── repo/             # PostgreSQL 17 仓储层、upload_sessions 与自动迁移
+│   │   ├── service/          # 分片续传、HMAC 签名 AVPlayer 流、分享、存储治理、扫描与 Agent
 │   │   └── api/              # chi/v5 REST 路由处理器
-│   └── Dockerfile
+│   ├── tests/
+│   │   └── ios_docking_test.go # 移动端全链路对接集成测试（PG17 + libvips + ffmpeg + 盲水印）
+│   ├── Dockerfile
+│   └── Dockerfile.agent
+├── ios/
+│   ├── project.yml           # XcodeGen 工程配置（iOS 17.0+，Swift 6）
+│   ├── Package.swift         # SwiftPM HalideArkCore 模块，支持 macOS/CI 运行 XCTest
+│   ├── HalideArkApp.xcodeproj/ # 由 XcodeGen 生成，可直接在 Xcode 打开运行
+│   ├── Contracts/            # BACKEND_DOCKING_SPEC.md 与 openapi.snapshot.yaml
+│   ├── HalideArkApp/
+│   │   ├── App/              # HalideArkApp 入口与 AppSessionViewModel
+│   │   ├── Shared/           # Codable Sendable DTO、协议与 NoirTheme
+│   │   ├── Core/             # Keychain、流式 BLAKE3、ThumbHash、磁盘缓存、TokenRefreshActor、PhotoKit/SwiftData 上传队列
+│   │   └── Features/         # 4 栏 Noir 原生界面、暗房看图器、分享/巡检/盲水印溯源界面
+│   └── HalideArkAppTests/    # CoreEngineTests（BLAKE3 向量、401 并发续期、分片续传、真机/真后端联调）
 ├── frontend/
 │   ├── src/app/              # 公开画廊、相册页、分享页、登录页、后台三栏工作台
 │   ├── src/components/       # shadcn/ui 原语、PhotoWall、DarkroomLightbox 与工作台组件
@@ -162,6 +182,28 @@ npm ci
 npx tsc --noEmit
 npm run build
 BACKEND_INTERNAL_URL="http://127.0.0.1:8080" npm run dev
+```
+
+### 构建与测试原生 iOS 客户端（`ios/HalideArkApp`）
+
+可直接使用 Xcode 16+ 打开 `ios/HalideArkApp.xcodeproj` 运行（或通过 `xcodegen generate` 重新生成）。服务端默认监听 `HTTP_ADDR=0.0.0.0:8080`，同时兼容本机 Simulator（`http://127.0.0.1:8080`）与局域网 iPhone 真机直连：
+
+```bash
+cd ios
+# 如修改了 project.yml，重新生成 Xcode 工程
+xcodegen generate
+
+# 运行 Swift 6 核心单元测试（BLAKE3 官方向量、ThumbHash、并发 401 单飞刷新、分片续传）
+swift test
+
+# 可选：连接本地运行中的 Go + PostgreSQL 17 后端执行真实跨工程联调测试
+HALIDEARK_LIVE_SERVER_URL="http://127.0.0.1:8080" \
+HALIDEARK_LIVE_ADMIN_USER="admin" \
+HALIDEARK_LIVE_ADMIN_PASS="change-me" \
+swift test
+
+# 命令行编译 iOS Simulator 目标
+xcodebuild -project HalideArkApp.xcodeproj -target HalideArkApp -sdk iphonesimulator build
 ```
 
 ## 安全设计说明
