@@ -14,8 +14,7 @@ settings:
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     GENERATE_INFOPLIST_FILE: YES
-    DEVELOPMENT_TEAM: ""
-    CODE_SIGNING_ALLOWED: NO
+    "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": "NO"
 targets:
   HalideArkApp:
     type: application
@@ -52,6 +51,7 @@ targets:
           - com.halideark.app.backup
         UILaunchScreen:
           UIColorName: ""
+        UIRequiresFullScreen: true
   HalideArkAppTests:
     type: bundle.unit-test
     platform: iOS
