@@ -215,4 +215,6 @@ xcodebuild -project HalideArkApp.xcodeproj -target HalideArkApp -sdk iphonesimul
 
 ## 许可
 
-未单独添加开源许可证前，默认保留全部权利（个人私有/自用项目）。
+Copyright (C) 2026 Xinyu-CN
+
+HalideArk 基于 **GNU Affero General Public License v3.0（AGPL-3.0）** 开源协议发布，完整条款请参阅根目录 [LICENSE](./LICENSE)。
