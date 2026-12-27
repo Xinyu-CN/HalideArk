@@ -1,0 +1,1309 @@
+import AVFoundation
+import AVKit
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+public struct DarkroomItem: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let mediaType: MediaType
+    public let originalFilename: String
+    public let title: String
+    public let width: Int
+    public let height: Int
+    public let aspectRatio: Double
+    public let durationMS: Int?
+    public let videoCodec: String?
+    public let fps: Double?
+    public let thumbHash: String
+    public let fileSize: Int64
+    public let capturedAt: Date?
+    public let cameraMake: String?
+    public let cameraModel: String?
+    public let lensModel: String?
+    public let focalLengthMM: Double?
+    public let aperture: Double?
+    public let shutterSpeed: String?
+    public let iso: Int?
+    public let folderPath: String?
+    public let isPublic: Bool
+    public let allowOriginal: Bool
+    public let mediaURL: String?
+    public let liveVideoURL: String?
+    public let adminAsset: AssetItem?
+
+    public init(asset: AssetItem) {
+        self.id = asset.id
+        self.mediaType = asset.mediaType
+        self.originalFilename = asset.originalFilename
+        self.title = asset.title
+        self.width = asset.width
+        self.height = asset.height
+        self.aspectRatio = asset.aspectRatio
+        self.durationMS = asset.durationMS
+        self.videoCodec = asset.videoCodec
+        self.fps = asset.fps
+        self.thumbHash = asset.thumbHash
+        self.fileSize = asset.fileSize
+        self.capturedAt = asset.capturedAt
+        self.cameraMake = asset.cameraMake
+        self.cameraModel = asset.cameraModel
+        self.lensModel = asset.lensModel
+        self.focalLengthMM = asset.focalLengthMM
+        self.aperture = asset.aperture
+        self.shutterSpeed = asset.shutterSpeed
+        self.iso = asset.iso
+        self.folderPath = asset.folderPath
+        self.isPublic = false
+        self.allowOriginal = true
+        self.mediaURL = nil
+        self.liveVideoURL = nil
+        self.adminAsset = asset
+    }
+
+    public init(publicAsset: PublicAssetItem) {
+        self.id = publicAsset.id
+        self.mediaType = publicAsset.mediaType
+        self.originalFilename = publicAsset.originalFilename
+        self.title = publicAsset.title
+        self.width = publicAsset.width
+        self.height = publicAsset.height
+        self.aspectRatio = publicAsset.aspectRatio
+        self.durationMS = publicAsset.durationMS
+        self.videoCodec = publicAsset.videoCodec
+        self.fps = publicAsset.fps
+        self.thumbHash = publicAsset.thumbHash
+        self.fileSize = publicAsset.fileSize
+        self.capturedAt = publicAsset.capturedAt
+        self.cameraMake = publicAsset.cameraMake
+        self.cameraModel = publicAsset.cameraModel
+        self.lensModel = publicAsset.lensModel
+        self.focalLengthMM = publicAsset.focalLengthMM
+        self.aperture = publicAsset.aperture
+        self.shutterSpeed = publicAsset.shutterSpeed
+        self.iso = publicAsset.iso
+        self.folderPath = publicAsset.folderPath
+        self.isPublic = true
+        self.allowOriginal = publicAsset.allowOriginal
+        self.mediaURL = publicAsset.mediaURL
+        self.liveVideoURL = publicAsset.liveVideoURL
+        self.adminAsset = nil
+    }
+}
+
+public struct DarkroomPresentation: Identifiable, Sendable {
+    public let id = UUID()
+    public let items: [DarkroomItem]
+    public let initialIndex: Int
+
+    public init(items: [DarkroomItem], initialIndex: Int) {
+        self.items = items
+        self.initialIndex = max(0, min(initialIndex, max(items.count - 1, 0)))
+    }
+}
+
+public struct DarkroomViewerView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    public let items: [DarkroomItem]
+    public let dependencies: AppDependencies
+    public let serverURLString: String
+
+    @State private var currentIndex: Int
+    @State private var showChrome: Bool = true
+    @State private var variantByID: [String: MediaVariant] = [:]
+    @State private var activeZoomScale: CGFloat = 1.0
+    @State private var showInspector: Bool = false
+    @State private var showShareSheet: Bool = false
+
+    public init(
+        items: [DarkroomItem],
+        initialIndex: Int,
+        dependencies: AppDependencies,
+        serverURLString: String
+    ) {
+        self.items = items
+        self.dependencies = dependencies
+        self.serverURLString = serverURLString
+        _currentIndex = State(initialValue: max(0, min(initialIndex, max(items.count - 1, 0))))
+    }
+
+    private var currentItem: DarkroomItem? {
+        guard items.indices.contains(currentIndex) else { return nil }
+        return items[currentIndex]
+    }
+
+    private func variant(for item: DarkroomItem) -> MediaVariant {
+        variantByID[item.id] ?? .preview
+    }
+
+    public var body: some View {
+        ZStack {
+            NoirPalette.darkPage
+                .ignoresSafeArea()
+
+            if items.isEmpty {
+                VStack(spacing: 12) {
+                    Text("无可预览素材")
+                        .font(.subheadline)
+                        .foregroundStyle(NoirPalette.darkMuted)
+                    Button("关闭") { dismiss() }
+                        .buttonStyle(NoirSecondaryButtonStyle())
+                }
+            } else {
+                TabView(selection: $currentIndex) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        slideView(for: item, index: index)
+                            .tag(index)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea()
+                .onChange(of: currentIndex) { _, _ in
+                    activeZoomScale = 1.0
+                    if currentItem?.mediaType == .video {
+                        showChrome = true
+                    }
+                }
+            }
+
+            if showChrome, let item = currentItem {
+                VStack(spacing: 0) {
+                    topControlBar(for: item)
+                    Spacer()
+                    bottomMetadataBar(for: item)
+                }
+                .transition(.opacity)
+            }
+        }
+        .monospacedDigit()
+        .tint(NoirPalette.darkText)
+        .preferredColorScheme(.dark)
+        .statusBarHidden(!showChrome)
+        .sheet(isPresented: $showInspector) {
+            if let item = currentItem {
+                DarkroomInspectorSheet(item: item, dependencies: dependencies)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(isPresented: $showShareSheet) {
+            if let item = currentItem, !item.isPublic {
+                ShareConfigSheetView(
+                    target: .assets(ids: [item.id], suggestedTitle: item.originalFilename),
+                    dependencies: dependencies,
+                    serverURLString: serverURLString
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func slideView(for item: DarkroomItem, index: Int) -> some View {
+        let isActive = currentIndex == index
+        if item.mediaType == .video {
+            DarkroomVideoSlideView(
+                item: item,
+                isActive: isActive,
+                dependencies: dependencies
+            )
+        } else {
+            ZoomableDarkroomPhotoView(
+                item: item,
+                variant: variant(for: item),
+                isActive: isActive,
+                dependencies: dependencies,
+                onZoomChanged: { scale in
+                    if isActive {
+                        activeZoomScale = scale
+                    }
+                },
+                onSingleTap: {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showChrome.toggle()
+                    }
+                }
+            )
+        }
+    }
+
+    private func topControlBar(for item: DarkroomItem) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NoirPalette.darkText)
+                    .frame(width: 36, height: 36)
+                    .background(NoirPalette.darkCard.opacity(0.92))
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭暗房")
+
+            Spacer(minLength: 6)
+
+            if item.mediaType != .video && item.allowOriginal {
+                qualitySwitcher(for: item)
+            } else {
+                Text("\(currentIndex + 1) / \(items.count)")
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(NoirPalette.darkText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(NoirPalette.darkCard.opacity(0.92))
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                    )
+            }
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 8) {
+                if !item.isPublic {
+                    Button {
+                        showShareSheet = true
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(NoirPalette.darkText)
+                            .frame(width: 36, height: 36)
+                            .background(NoirPalette.darkCard.opacity(0.92))
+                            .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("分享素材")
+                }
+
+                Button {
+                    showInspector = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(NoirPalette.darkText)
+                        .frame(width: 36, height: 36)
+                        .background(NoirPalette.darkCard.opacity(0.92))
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("素材详情")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+    }
+
+    private func qualitySwitcher(for item: DarkroomItem) -> some View {
+        let active = variant(for: item)
+        return HStack(spacing: 2) {
+            qualitySegment(title: "2K 预览", selected: active == .preview) {
+                variantByID[item.id] = .preview
+            }
+            qualitySegment(title: "无损原片", selected: active == .original) {
+                variantByID[item.id] = .original
+            }
+        }
+        .padding(3)
+        .background(NoirPalette.darkCard.opacity(0.92))
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+        )
+    }
+
+    private func qualitySegment(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(selected ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundStyle(selected ? NoirPalette.darkPage : NoirPalette.darkMuted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(selected ? NoirPalette.darkText : Color.clear)
+                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func bottomMetadataBar(for item: DarkroomItem) -> some View {
+        let exposure = HalideFormat.exposure(
+            focal: item.focalLengthMM,
+            aperture: item.aperture,
+            shutter: item.shutterSpeed,
+            iso: item.iso
+        )
+
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.originalFilename)
+                    .monospacedDigit()
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NoirPalette.darkText)
+                    .lineLimit(1)
+
+                HStack(spacing: 8) {
+                    Text("\(currentIndex + 1) / \(items.count)")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(NoirPalette.darkMuted)
+
+                    if !exposure.isEmpty {
+                        Text(exposure)
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(NoirPalette.darkMuted)
+                            .lineLimit(1)
+                    } else if item.mediaType == .video {
+                        Text(HalideFormat.duration(ms: item.durationMS))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(NoirPalette.darkMuted)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                showInspector = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.up")
+                        .font(.caption2.weight(.semibold))
+                    Text("参数与副本")
+                        .font(.caption2.weight(.medium))
+                }
+                .foregroundStyle(NoirPalette.darkText)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(NoirPalette.darkSurface)
+                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(NoirPalette.darkCard.opacity(0.92))
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+        .gesture(
+            DragGesture(minimumDistance: 20)
+                .onEnded { value in
+                    if value.translation.height < -35 && activeZoomScale <= 1.02 {
+                        showInspector = true
+                    }
+                }
+        )
+    }
+}
+
+// MARK: - Zoomable Photo & Live Photo Slide
+
+private struct ZoomableDarkroomPhotoView: View {
+    let item: DarkroomItem
+    let variant: MediaVariant
+    let isActive: Bool
+    let dependencies: AppDependencies
+    let onZoomChanged: (CGFloat) -> Void
+    let onSingleTap: () -> Void
+
+    @State private var displayedImage: PlatformImage?
+    @State private var placeholderImage: PlatformImage?
+    @State private var isLoadingVariant = false
+    @State private var loadError: String?
+
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    // Live Photo state
+    @State private var isHoldingLive = false
+    @State private var isPlayingLive = false
+    @State private var isLoadingLive = false
+    @State private var livePlayer: AVPlayer?
+    @State private var cachedLiveURL: URL?
+    @State private var livePlaybackTask: Task<Void, Never>?
+
+    private let maxZoom: CGFloat = 4.0
+
+    var body: some View {
+        GeometryReader { proxy in
+            let containerSize = proxy.size
+
+            ZStack {
+                NoirPalette.darkPage
+
+                Group {
+                    if let image = displayedImage ?? placeholderImage {
+                        platformSwiftUIImage(image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: containerSize.width, height: containerSize.height)
+                    } else {
+                        ProgressView()
+                            .tint(NoirPalette.darkText)
+                    }
+                }
+                .scaleEffect(scale)
+                .offset(offset)
+
+                if item.mediaType == .livePhoto, let livePlayer {
+                    LivePhotoPlayerSurface(player: livePlayer)
+                        .frame(width: containerSize.width, height: containerSize.height)
+                        .scaleEffect(scale)
+                        .offset(offset)
+                        .opacity(isPlayingLive ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.2), value: isPlayingLive)
+                        .allowsHitTesting(false)
+                }
+
+                // Top-left Live Photo indicator & touch-hold target
+                if item.mediaType == .livePhoto {
+                    VStack {
+                        HStack {
+                            liveBadge
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 64)
+                    .padding(.leading, 14)
+                }
+
+                // Top-right Zoom factor badge while zoomed
+                if scale > 1.02 {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text(String(format: "%.1fx", scale))
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(NoirPalette.darkText)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(NoirPalette.darkCard.opacity(0.9))
+                                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                                )
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 64)
+                    .padding(.trailing, 14)
+                }
+
+                // Loading indicator when fetching original lossless file
+                if isLoadingVariant {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(NoirPalette.darkText)
+                            Text(variant == .original ? "正在加载无损原片" : "正在加载预览")
+                                .font(.caption)
+                                .foregroundStyle(NoirPalette.darkText)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(NoirPalette.darkCard.opacity(0.92))
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                        )
+                        .padding(.bottom, 86)
+                    }
+                } else if let loadError {
+                    VStack {
+                        Spacer()
+                        NoirInlineErrorBanner(message: loadError)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 86)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(magnifyGesture(in: containerSize))
+            .simultaneousGesture(panGesture(in: containerSize))
+            .simultaneousGesture(liveHoldGesture)
+            .onTapGesture(count: 2) {
+                toggleDoubleTapZoom()
+            }
+            .onTapGesture(count: 1) {
+                onSingleTap()
+            }
+        }
+        .task(id: "\(item.id)_\(variant.rawValue)") {
+            await loadPhotoData()
+        }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                stopLivePhoto()
+                cachedLiveURL = nil
+                resetZoom()
+            }
+        }
+        .onDisappear {
+            stopLivePhoto()
+        }
+    }
+
+    private var liveBadge: some View {
+        HStack(spacing: 5) {
+            if isLoadingLive {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(NoirPalette.darkText)
+            } else {
+                Image(systemName: "livephoto")
+                    .font(.caption.weight(.semibold))
+            }
+            Text(isPlayingLive ? "LIVE 播放中" : "长按播放 LIVE")
+                .font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(isPlayingLive ? NoirPalette.darkPage : NoirPalette.darkText)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(isPlayingLive ? NoirPalette.darkText : NoirPalette.darkCard.opacity(0.88))
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+        )
+    }
+
+    private func magnifyGesture(in containerSize: CGSize) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                let proposed = lastScale * value.magnification
+                let clamped = min(max(proposed, 1.0), maxZoom)
+                scale = clamped
+                offset = clampedOffset(offset, for: clamped, in: containerSize)
+                onZoomChanged(clamped)
+            }
+            .onEnded { _ in
+                if scale <= 1.02 {
+                    resetZoom()
+                } else {
+                    lastScale = scale
+                    offset = clampedOffset(offset, for: scale, in: containerSize)
+                    lastOffset = offset
+                    onZoomChanged(scale)
+                }
+            }
+    }
+
+    private func panGesture(in containerSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: scale > 1.01 ? 2 : 10_000)
+            .onChanged { value in
+                guard scale > 1.01 else { return }
+                let proposed = CGSize(
+                    width: lastOffset.width + value.translation.width,
+                    height: lastOffset.height + value.translation.height
+                )
+                offset = clampedOffset(proposed, for: scale, in: containerSize)
+            }
+            .onEnded { _ in
+                guard scale > 1.01 else { return }
+                lastOffset = offset
+            }
+    }
+
+    private var liveHoldGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.22)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard item.mediaType == .livePhoto, scale <= 1.02 else { return }
+                switch value {
+                case .second(true, _):
+                    if !isHoldingLive {
+                        isHoldingLive = true
+                        startLivePhoto()
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                if isHoldingLive {
+                    isHoldingLive = false
+                    stopLivePhoto()
+                }
+            }
+    }
+
+    private func toggleDoubleTapZoom() {
+        withAnimation(.spring(duration: 0.25)) {
+            if scale > 1.05 {
+                scale = 1.0
+                lastScale = 1.0
+                offset = .zero
+                lastOffset = .zero
+            } else {
+                scale = 2.5
+                lastScale = 2.5
+                offset = .zero
+                lastOffset = .zero
+            }
+        }
+        onZoomChanged(scale)
+    }
+
+    private func resetZoom() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            scale = 1.0
+            lastScale = 1.0
+            offset = .zero
+            lastOffset = .zero
+        }
+        onZoomChanged(1.0)
+    }
+
+    private func clampedOffset(_ proposed: CGSize, for currentScale: CGFloat, in size: CGSize) -> CGSize {
+        guard currentScale > 1.0 else { return .zero }
+        let ratio = CGFloat(item.aspectRatio)
+        let fittedWidth = min(size.width, size.height * ratio)
+        let fittedHeight = min(size.height, size.width / ratio)
+        let maxX = max(0, (fittedWidth * currentScale - size.width) / 2)
+        let maxY = max(0, (fittedHeight * currentScale - size.height) / 2)
+        return CGSize(
+            width: min(max(proposed.width, -maxX), maxX),
+            height: min(max(proposed.height, -maxY), maxY)
+        )
+    }
+
+    private func loadPhotoData() async {
+        loadError = nil
+
+        if placeholderImage == nil {
+            let thumbKey = "\(item.isPublic ? "pub" : "adm")_thumb_\(item.id)"
+            if let cachedThumb = await dependencies.thumbCache.loadImage(key: thumbKey) {
+                placeholderImage = cachedThumb
+            } else if !item.thumbHash.isEmpty,
+                      let decoded = dependencies.thumbHash.decodeImage(base64: item.thumbHash) {
+                placeholderImage = decoded
+            }
+        }
+
+        isLoadingVariant = true
+        defer { isLoadingVariant = false }
+
+        do {
+            let data = try await dependencies.api.fetchImageData(
+                assetID: item.id,
+                variant: variant,
+                isPublic: item.isPublic
+            )
+            guard !Task.isCancelled else { return }
+            if let image = PlatformImage(data: data) {
+                displayedImage = image
+            } else {
+                loadError = "图像解码失败。"
+            }
+        } catch {
+            if !Task.isCancelled {
+                loadError = error.localizedDescription
+            }
+        }
+    }
+
+    private func startLivePhoto() {
+        #if canImport(UIKit)
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+        #endif
+
+        livePlaybackTask?.cancel()
+        livePlaybackTask = Task {
+            isLoadingLive = true
+            defer { isLoadingLive = false }
+
+            do {
+                let url: URL
+                if let cachedLiveURL {
+                    url = cachedLiveURL
+                } else if item.isPublic {
+                    guard let rawPath = item.liveVideoURL,
+                          let resolved = await dependencies.api.resolveAbsoluteURL(pathOrURL: rawPath) else {
+                        loadError = "实况视频地址不可用。"
+                        return
+                    }
+                    cachedLiveURL = resolved
+                    url = resolved
+                } else {
+                    let signed = try await dependencies.api.fetchSignedStreamURL(
+                        assetID: item.id,
+                        component: .liveVideo,
+                        variant: .original,
+                        download: false
+                    )
+                    cachedLiveURL = signed
+                    url = signed
+                }
+
+                guard !Task.isCancelled, isHoldingLive else { return }
+
+                let playerItem = AVPlayerItem(url: url)
+                let player = AVPlayer(playerItem: playerItem)
+                player.isMuted = false
+                livePlayer = player
+                isLoadingLive = false
+                isPlayingLive = true
+                player.play()
+
+                let endings = NotificationCenter.default.notifications(
+                    named: .AVPlayerItemDidPlayToEndTime,
+                    object: playerItem
+                )
+                for await _ in endings {
+                    guard !Task.isCancelled else { return }
+                    isPlayingLive = false
+                    break
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                isPlayingLive = false
+                loadError = error.localizedDescription
+            }
+        }
+    }
+
+    private func stopLivePhoto() {
+        livePlaybackTask?.cancel()
+        livePlaybackTask = nil
+        isHoldingLive = false
+        isPlayingLive = false
+        isLoadingLive = false
+        livePlayer?.pause()
+        livePlayer?.seek(to: .zero)
+    }
+
+    private func platformSwiftUIImage(_ image: PlatformImage) -> Image {
+        #if canImport(UIKit)
+        Image(uiImage: image)
+        #elseif canImport(AppKit)
+        Image(nsImage: image)
+        #endif
+    }
+}
+
+#if canImport(UIKit)
+private struct LivePhotoPlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerLayerHostView {
+        let view = PlayerLayerHostView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+
+    final class PlayerLayerHostView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer {
+            // Safe cast guaranteed by layerClass override.
+            layer as! AVPlayerLayer
+        }
+    }
+}
+#endif
+
+// MARK: - Zero-Transcode Video Slide
+
+private struct DarkroomVideoSlideView: View {
+    let item: DarkroomItem
+    let isActive: Bool
+    let dependencies: AppDependencies
+
+    @State private var player: AVPlayer?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ZStack {
+            NoirPalette.darkPage
+
+            if let player {
+                VideoPlayer(player: player)
+                    .padding(.vertical, 64)
+            } else if isLoading {
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .tint(NoirPalette.darkText)
+                    Text("正在签发原画视频流")
+                        .font(.caption)
+                        .foregroundStyle(NoirPalette.darkMuted)
+                }
+            } else if let errorMessage {
+                VStack(spacing: 12) {
+                    NoirInlineErrorBanner(message: errorMessage)
+                        .padding(.horizontal, 24)
+                    Button("重试加载") {
+                        Task { await loadVideoPlayer() }
+                    }
+                    .buttonStyle(NoirSecondaryButtonStyle())
+                }
+            }
+        }
+        .task(id: isActive) {
+            guard isActive else {
+                player?.pause()
+                return
+            }
+            if let player {
+                player.play()
+            } else {
+                await loadVideoPlayer()
+            }
+        }
+        .onDisappear {
+            player?.pause()
+        }
+    }
+
+    private func loadVideoPlayer() async {
+        errorMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+
+        do {
+            let streamURL: URL
+            if item.isPublic {
+                guard let raw = item.mediaURL,
+                      let resolved = await dependencies.api.resolveAbsoluteURL(pathOrURL: raw) else {
+                    errorMessage = "无法解析公开视频地址。"
+                    return
+                }
+                streamURL = resolved
+            } else {
+                streamURL = try await dependencies.api.fetchSignedStreamURL(
+                    assetID: item.id,
+                    component: .primary,
+                    variant: .original,
+                    download: false
+                )
+            }
+
+            guard !Task.isCancelled else { return }
+            let avPlayer = AVPlayer(url: streamURL)
+            player = avPlayer
+            if isActive {
+                avPlayer.play()
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - EXIF, Tags & Multi-Storage Replica Inspector Sheet
+
+private struct DarkroomInspectorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let item: DarkroomItem
+    let dependencies: AppDependencies
+
+    @State private var detail: AssetItem?
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @State private var newTagInput = ""
+    @State private var isUpdatingTags = false
+
+    private var activeTags: [TagItem] {
+        detail?.tags ?? item.adminAsset?.tags ?? []
+    }
+
+    private var activeReplicas: [AssetReplica] {
+        detail?.replicas ?? item.adminAsset?.replicas ?? []
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                NoirPalette.darkPage
+                    .ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        headerCard
+                        exifCard
+                        if !item.isPublic {
+                            tagsCard
+                            replicasCard
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("素材详情与副本")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(NoirPalette.darkText)
+                }
+            }
+        }
+        .monospacedDigit()
+        .tint(NoirPalette.darkText)
+        .preferredColorScheme(.dark)
+        .task(id: item.id) {
+            await loadDetailIfAdmin()
+        }
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(detail?.originalFilename ?? item.originalFilename)
+                        .monospacedDigit()
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NoirPalette.darkText)
+                        .textSelection(.enabled)
+
+                    if let folderPath = detail?.folderPath ?? item.folderPath, !folderPath.isEmpty {
+                        Text(folderPath)
+                            .monospacedDigit()
+                            .font(.caption)
+                            .foregroundStyle(NoirPalette.darkMuted)
+                    }
+                }
+                Spacer()
+                NoirMonoBadge(item.mediaType.displayName)
+            }
+
+            HStack(spacing: 14) {
+                Label {
+                    Text(HalideFormat.dateTime(detail?.capturedAt ?? item.capturedAt))
+                        .monospacedDigit()
+                } icon: {
+                    Image(systemName: "clock")
+                }
+                .font(.caption2)
+                .foregroundStyle(NoirPalette.darkMuted)
+
+                Label {
+                    Text(HalideFormat.bytes(detail?.fileSize ?? item.fileSize))
+                        .monospacedDigit()
+                } icon: {
+                    Image(systemName: "internaldrive")
+                }
+                .font(.caption2)
+                .foregroundStyle(NoirPalette.darkMuted)
+            }
+        }
+        .noirCard()
+    }
+
+    private var exifCard: some View {
+        let focal = detail?.focalLengthMM ?? item.focalLengthMM
+        let aperture = detail?.aperture ?? item.aperture
+        let shutter = detail?.shutterSpeed ?? item.shutterSpeed
+        let iso = detail?.iso ?? item.iso
+        let exposure = HalideFormat.exposure(focal: focal, aperture: aperture, shutter: shutter, iso: iso)
+
+        let camera = [detail?.cameraMake ?? item.cameraMake, detail?.cameraModel ?? item.cameraModel]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        let width = detail?.width ?? item.width
+        let height = detail?.height ?? item.height
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("拍摄与媒体参数")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NoirPalette.darkMuted)
+
+            if !exposure.isEmpty {
+                Text(exposure)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(NoirPalette.darkText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(NoirPalette.darkSurface)
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                    )
+            }
+
+            VStack(spacing: 8) {
+                if !camera.isEmpty {
+                    metaRow(label: "机身", value: camera)
+                }
+                if let lens = detail?.lensModel ?? item.lensModel, !lens.isEmpty {
+                    metaRow(label: "镜头", value: lens)
+                }
+                metaRow(label: "分辨率", value: "\(width) x \(height)")
+                metaRow(label: "文件大小", value: HalideFormat.bytes(detail?.fileSize ?? item.fileSize))
+                if let liveSize = detail?.liveVideoSize, liveSize > 0 {
+                    metaRow(label: "实况视频大小", value: HalideFormat.bytes(liveSize))
+                }
+                if let durationMS = detail?.durationMS ?? item.durationMS, durationMS > 0 {
+                    metaRow(label: "时长", value: HalideFormat.duration(ms: durationMS))
+                }
+                if let codec = detail?.videoCodec ?? item.videoCodec, !codec.isEmpty {
+                    metaRow(label: "视频编码", value: codec)
+                }
+                if let fps = detail?.fps ?? item.fps, fps > 0 {
+                    metaRow(label: "帧率", value: String(format: "%.2f fps", fps))
+                }
+                if let source = detail?.uploadSource, !source.isEmpty {
+                    metaRow(label: "上传源", value: source)
+                }
+            }
+        }
+        .noirCard()
+    }
+
+    private func metaRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(NoirPalette.darkMuted)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(NoirPalette.darkText)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var tagsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("标签管理")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NoirPalette.darkMuted)
+                Spacer()
+                if isUpdatingTags {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(NoirPalette.darkText)
+                }
+            }
+
+            if activeTags.isEmpty {
+                Text("暂无标签")
+                    .font(.caption)
+                    .foregroundStyle(NoirPalette.darkMuted)
+            } else {
+                NoirFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(activeTags) { tag in
+                        HStack(spacing: 5) {
+                            Text(tag.name)
+                                .monospacedDigit()
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(NoirPalette.darkText)
+                            Button {
+                                Task { await removeTag(tag.name) }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(NoirPalette.darkMuted)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isUpdatingTags)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(NoirPalette.darkSurface)
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("添加新标签", text: $newTagInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .noirInputField()
+
+                Button("添加") {
+                    Task { await addNewTags() }
+                }
+                .buttonStyle(NoirSecondaryButtonStyle())
+                .disabled(isUpdatingTags || newTagInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let errorMessage {
+                NoirInlineErrorBanner(message: errorMessage)
+            }
+        }
+        .noirCard()
+    }
+
+    private var replicasCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("多存储物理副本")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(NoirPalette.darkMuted)
+                Spacer()
+                Text("\(activeReplicas.count) 份")
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(NoirPalette.darkText)
+            }
+
+            if isLoading && activeReplicas.isEmpty {
+                ProgressView()
+                    .tint(NoirPalette.darkText)
+            } else if activeReplicas.isEmpty {
+                Text("暂无物理副本记录")
+                    .font(.caption)
+                    .foregroundStyle(NoirPalette.darkMuted)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(activeReplicas) { rep in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(NoirPalette.healthColor(for: rep.status))
+                                    .frame(width: 7, height: 7)
+                                Text(rep.endpointName)
+                                    .monospacedDigit()
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(NoirPalette.darkText)
+                                NoirMonoBadge(rep.driverType.rawValue.uppercased())
+                                NoirMonoBadge(rep.componentType.rawValue)
+                                Spacer()
+                                Text(rep.status.rawValue)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(NoirPalette.darkText)
+                            }
+
+                            Text(rep.storageRelPath)
+                                .monospacedDigit()
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(NoirPalette.darkMuted)
+                                .lineLimit(2)
+
+                            HStack(spacing: 12) {
+                                Text("BLAKE3: \(String(rep.expectedBlake3.prefix(16)))")
+                                    .font(.caption2.monospaced())
+                                    .monospacedDigit()
+                                    .foregroundStyle(NoirPalette.darkMuted)
+
+                                Spacer()
+
+                                Text(HalideFormat.bytes(rep.expectedSize))
+                                    .font(.caption2)
+                                    .monospacedDigit()
+                                    .foregroundStyle(NoirPalette.darkMuted)
+                            }
+
+                            Text("最近巡检: \(HalideFormat.dateTime(rep.lastVerifiedAt))")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(NoirPalette.darkMuted)
+                        }
+                        .padding(10)
+                        .background(NoirPalette.darkSurface)
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                        )
+                    }
+                }
+            }
+        }
+        .noirCard()
+    }
+
+    private func loadDetailIfAdmin() async {
+        guard !item.isPublic else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            detail = try await dependencies.api.fetchAssetDetail(id: item.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func addNewTags() async {
+        let parsed = newTagInput
+            .split(whereSeparator: { $0 == "," || $0 == "，" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parsed.isEmpty else { return }
+
+        isUpdatingTags = true
+        errorMessage = nil
+        defer { isUpdatingTags = false }
+
+        do {
+            try await dependencies.api.batchUpdateTags(assetIDs: [item.id], add: parsed, remove: [])
+            newTagInput = ""
+            detail = try await dependencies.api.fetchAssetDetail(id: item.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeTag(_ name: String) async {
+        isUpdatingTags = true
+        errorMessage = nil
+        defer { isUpdatingTags = false }
+
+        do {
+            try await dependencies.api.batchUpdateTags(assetIDs: [item.id], add: [], remove: [name])
+            detail = try await dependencies.api.fetchAssetDetail(id: item.id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
