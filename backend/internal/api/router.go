@@ -69,7 +69,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	if len(cfg.PublicCORSOrigins) > 0 {
 		r.Use(cors.Handler(cors.Options{
 			AllowedOrigins:   cfg.PublicCORSOrigins,
-			AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 			AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", auth.ShareTokenHeader, "Range"},
 			ExposedHeaders:   []string{"Content-Range", "Accept-Ranges", "Content-Length", "Content-Disposition", "X-Lumina-Cache"},
 			AllowCredentials: true,
@@ -95,6 +95,10 @@ func NewRouter(deps Dependencies) http.Handler {
 		r.Get("/public/shares/{token}/assets", s.handleListPublicShareAssets)
 		r.Get("/public/shares/{token}/assets/{assetId}/thumb", s.handleGetPublicShareAssetThumb)
 		r.Get("/public/shares/{token}/assets/{assetId}/media", s.handleGetPublicShareAssetMedia)
+
+		// Short-lived HMAC-signed media streams for iOS AVPlayer byte-range playback.
+		r.Get("/media/stream/{assetId}", s.handleGetSignedMediaStream)
+		r.Head("/media/stream/{assetId}", s.handleGetSignedMediaStream)
 
 		// Authenticated administrator routes.
 		r.Group(func(r chi.Router) {
@@ -140,6 +144,10 @@ func NewRouter(deps Dependencies) http.Handler {
 			r.Post("/assets/precheck", s.handlePrecheckAssets)
 			r.Post("/assets/upload-batches", s.handleCreateUploadBatch)
 			r.Post("/assets/upload-batches/{batchId}/finalize", s.handleFinalizeUploadBatch)
+			r.Post("/assets/upload-sessions", s.handleInitUploadSession)
+			r.Get("/assets/upload-sessions/{sessionId}", s.handleGetUploadSession)
+			r.Put("/assets/upload-sessions/{sessionId}/parts/{partNumber}", s.handlePutUploadSessionPart)
+			r.Post("/assets/upload-sessions/{sessionId}/complete", s.handleCompleteUploadSession)
 			r.Post("/assets/upload", s.handleUploadAsset)
 			r.Get("/assets", s.handleListAssets)
 			r.Post("/assets/batch-tags", s.handleBatchTagAssets)
@@ -149,6 +157,7 @@ func NewRouter(deps Dependencies) http.Handler {
 			r.Delete("/assets/{assetId}", s.handleDeleteAsset)
 			r.Get("/assets/{assetId}/thumb", s.handleGetAssetThumb)
 			r.Get("/assets/{assetId}/media", s.handleGetAssetMedia)
+			r.Get("/assets/{assetId}/signed-url", s.handleMintSignedMediaURL)
 
 			// Albums.
 			r.Get("/albums", s.handleListAlbums)

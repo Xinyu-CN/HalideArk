@@ -220,6 +220,39 @@ func (s *Store) PrecheckBlake3(ctx context.Context, hashes []string) (map[string
 	return found, mapPGError(rows.Err())
 }
 
+// ListReplicaHealthSummary aggregates replica counts and healthy endpoint IDs for a batch of assets.
+func (s *Store) ListReplicaHealthSummary(ctx context.Context, assetIDs []string) (map[string]domain.ReplicaHealthSummary, error) {
+	ids := normalizeUUIDSlice(assetIDs)
+	out := make(map[string]domain.ReplicaHealthSummary, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			asset_id::text,
+			COUNT(*)::int AS total_replicas,
+			COUNT(*) FILTER (WHERE status = 'HEALTHY')::int AS healthy_replicas,
+			COALESCE(ARRAY_AGG(DISTINCT endpoint_id::text ORDER BY endpoint_id::text) FILTER (WHERE status = 'HEALTHY'), '{}'::text[]) AS endpoint_ids
+		FROM asset_replicas
+		WHERE asset_id = ANY($1::uuid[])
+		GROUP BY asset_id
+	`, ids)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var assetID string
+		var sum domain.ReplicaHealthSummary
+		if err := rows.Scan(&assetID, &sum.TotalReplicas, &sum.HealthyReplicas, &sum.EndpointIDs); err != nil {
+			return nil, mapPGError(err)
+		}
+		sum.EndpointIDs = nonNilSlice(sum.EndpointIDs)
+		out[assetID] = sum
+	}
+	return out, mapPGError(rows.Err())
+}
+
 // CreateAsset inserts a new logical asset row and returns it hydrated.
 func (s *Store) CreateAsset(ctx context.Context, a domain.Asset) (*domain.Asset, error) {
 	exifJSON, err := marshalJSONMap(a.ExifRaw)

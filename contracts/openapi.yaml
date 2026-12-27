@@ -613,6 +613,9 @@ components:
                 type: string
               rel_path:
                 type: string
+              size:
+                type: integer
+                format: int64
     PrecheckResponse:
       type: object
       required: [results]
@@ -621,7 +624,7 @@ components:
           type: array
           items:
             type: object
-            required: [blake3, exists]
+            required: [blake3, exists, healthy_replicas, total_replicas, endpoint_ids, replica_complete]
             properties:
               blake3:
                 type: string
@@ -631,6 +634,116 @@ components:
                 type: string
                 format: uuid
                 nullable: true
+              healthy_replicas:
+                type: integer
+              total_replicas:
+                type: integer
+              endpoint_ids:
+                type: array
+                items:
+                  type: string
+                  format: uuid
+              replica_complete:
+                type: boolean
+    UploadSessionInitRequest:
+      type: object
+      required: [filename, blake3, total_size]
+      properties:
+        filename:
+          type: string
+        rel_path:
+          type: string
+        mime_type:
+          type: string
+        blake3:
+          type: string
+          description: Hexadecimal BLAKE3 digest of the complete file.
+          pattern: '^[a-fA-F0-9]{64}$'
+        total_size:
+          type: integer
+          format: int64
+          minimum: 1
+        chunk_size:
+          type: integer
+          minimum: 65536
+          maximum: 67108864
+          default: 8388608
+        upload_source:
+          type: string
+        flatten_camera_dirs:
+          type: boolean
+          default: true
+        policy_id:
+          type: string
+          format: uuid
+          nullable: true
+        endpoint_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        tags:
+          type: array
+          items:
+            type: string
+        batch_id:
+          type: string
+          format: uuid
+          nullable: true
+        live_photo_pair_key:
+          type: string
+        pair_asset_id:
+          type: string
+          format: uuid
+          nullable: true
+        is_public:
+          type: boolean
+    UploadSessionStatus:
+      type: object
+      required: [session_id, status, chunk_size, total_chunks, uploaded_chunks, expires_at]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [OPEN, COMPLETING, COMPLETED, EXPIRED, ABORTED]
+        chunk_size:
+          type: integer
+        total_chunks:
+          type: integer
+        uploaded_chunks:
+          type: array
+          items:
+            type: integer
+        expires_at:
+          type: string
+          format: date-time
+    UploadSessionPartResponse:
+      type: object
+      required: [session_id, part_number, received_bytes, uploaded_chunks]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        part_number:
+          type: integer
+        received_bytes:
+          type: integer
+          format: int64
+        uploaded_chunks:
+          type: array
+          items:
+            type: integer
+    SignedMediaURLResponse:
+      type: object
+      required: [url, expires_at]
+      properties:
+        url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
     UploadBatchRequest:
       type: object
       properties:
@@ -1004,11 +1117,13 @@ paths:
               $ref: '#/components/schemas/RefreshRequest'
       responses:
         '200':
-          description: Refreshed tokens
+          description: Rotated access and refresh tokens and updated HttpOnly cookies
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthTokenResponse'
+        '401':
+          description: Missing, expired, revoked, or already used refresh token
   /auth/logout:
     post:
       tags: [Auth]
@@ -1570,6 +1685,119 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UploadBatchResponse'
+  /assets/upload-sessions:
+    post:
+      tags: [Assets]
+      operationId: initUploadSession
+      description: Resume an open session by digest and total size, or create one that expires in 48 hours. Resumed sessions keep their original chunk size and metadata.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadSessionInitRequest'
+      responses:
+        '200':
+          description: Resumed existing active upload session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadSessionStatus'
+        '201':
+          description: Created new resumable chunked upload session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadSessionStatus'
+        '400':
+          description: Invalid filename, BLAKE3 digest, size, or number of chunks
+  /assets/upload-sessions/{sessionId}:
+    get:
+      tags: [Assets]
+      operationId: getUploadSession
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Current upload session status and uploaded part indices
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadSessionStatus'
+  /assets/upload-sessions/{sessionId}/parts/{partNumber}:
+    put:
+      tags: [Assets]
+      operationId: uploadSessionPart
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: partNumber
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Stored upload part acknowledgement
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadSessionPartResponse'
+        '400':
+          description: Invalid part number or incorrect part length
+        '409':
+          description: Upload session is no longer open
+  /assets/upload-sessions/{sessionId}/complete:
+    post:
+      tags: [Assets]
+      operationId: completeUploadSession
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '201':
+          description: Verified, assembled, and ingested asset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Asset'
+        '400':
+          description: Missing or invalid part, mismatched BLAKE3 digest, or incorrect total size
+        '409':
+          description: Upload session cannot be completed in its current state
   /assets/upload:
     post:
       tags: [Assets]
@@ -1608,6 +1836,11 @@ paths:
                   description: Comma-separated endpoint UUIDs overriding policy.
                 live_photo_pair_key:
                   type: string
+                live_content_id:
+                  type: string
+                tags:
+                  type: string
+                  description: Comma-separated tag names applied to new and duplicate assets.
                 is_public:
                   type: boolean
       responses:
@@ -1895,6 +2128,163 @@ paths:
           description: Partial content byte-range stream
         '302':
           description: Short-lived presigned S3 or AList direct URL
+  /assets/{assetId}/signed-url:
+    get:
+      tags: [Assets]
+      operationId: mintSignedMediaURL
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: component
+          in: query
+          schema:
+            $ref: '#/components/schemas/ComponentType'
+            default: PRIMARY
+        - name: variant
+          in: query
+          schema:
+            type: string
+            enum: [preview, original, poster]
+            default: preview
+        - name: download
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: ttl
+          in: query
+          schema:
+            type: integer
+            minimum: 60
+            maximum: 3600
+            default: 900
+      responses:
+        '200':
+          description: Short-lived HMAC-signed stream URL for AVPlayer range requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedMediaURLResponse'
+        '401':
+          description: Administrator authentication required
+        '404':
+          description: Asset not found
+  /media/stream/{assetId}:
+    get:
+      tags: [Assets]
+      operationId: getSignedMediaStream
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: component
+          in: query
+          schema:
+            $ref: '#/components/schemas/ComponentType'
+            default: PRIMARY
+        - name: variant
+          in: query
+          schema:
+            type: string
+            enum: [preview, original, poster]
+            default: preview
+        - name: download
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: Range
+          in: header
+          schema:
+            type: string
+            example: bytes=0-1
+        - name: exp
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: sig
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-fA-F0-9]{64}$'
+      responses:
+        '200':
+          description: Signed media stream
+        '206':
+          description: Partial content byte-range stream
+        '302':
+          description: Short-lived presigned S3 or AList direct URL
+        '403':
+          description: Missing, invalid, tampered, or expired HMAC signature
+        '416':
+          description: Requested byte range cannot be satisfied
+    head:
+      tags: [Assets]
+      operationId: headSignedMediaStream
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: component
+          in: query
+          schema:
+            $ref: '#/components/schemas/ComponentType'
+            default: PRIMARY
+        - name: variant
+          in: query
+          schema:
+            type: string
+            enum: [preview, original, poster]
+            default: preview
+        - name: download
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: Range
+          in: header
+          schema:
+            type: string
+            example: bytes=0-1
+        - name: exp
+          in: query
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: sig
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-fA-F0-9]{64}$'
+      responses:
+        '200':
+          description: Signed media metadata headers with Accept-Ranges bytes
+        '206':
+          description: Partial content range headers
+        '302':
+          description: Short-lived presigned S3 or AList direct URL
+        '403':
+          description: Missing, invalid, tampered, or expired HMAC signature
+        '416':
+          description: Requested byte range cannot be satisfied
   /albums:
     get:
       tags: [Albums]

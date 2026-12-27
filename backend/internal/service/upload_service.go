@@ -13,7 +13,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zeebo/blake3"
@@ -28,13 +30,18 @@ type PrecheckItem struct {
 	Blake3   string `json:"blake3"`
 	Filename string `json:"filename,omitempty"`
 	RelPath  string `json:"rel_path,omitempty"`
+	Size     int64  `json:"size,omitempty"`
 }
 
-// PrecheckResult reports whether a BLAKE3 hash already exists in the library.
+// PrecheckResult reports whether a BLAKE3 hash already exists in the library and its replica health.
 type PrecheckResult struct {
-	Blake3  string  `json:"blake3"`
-	Exists  bool    `json:"exists"`
-	AssetID *string `json:"asset_id,omitempty"`
+	Blake3          string   `json:"blake3"`
+	Exists          bool     `json:"exists"`
+	AssetID         *string  `json:"asset_id,omitempty"`
+	HealthyReplicas int      `json:"healthy_replicas"`
+	TotalReplicas   int      `json:"total_replicas"`
+	EndpointIDs     []string `json:"endpoint_ids"`
+	ReplicaComplete bool     `json:"replica_complete"`
 }
 
 // CreateBatchInput configures a multi-file upload batch.
@@ -45,9 +52,18 @@ type CreateBatchInput struct {
 	EndpointIDs       []string
 }
 
+// verifiedUpload is produced only after assembling and verifying a session.
+// Reuse that file during ingestion instead of staging a second copy of a large video.
+type verifiedUpload struct {
+	path string
+	hash string
+	size int64
+}
+
 // UploadInput carries a streamed upload request.
 type UploadInput struct {
 	File              io.Reader
+	verified          *verifiedUpload
 	Filename          string
 	ContentType       string
 	MotionFile        io.Reader
@@ -60,39 +76,51 @@ type UploadInput struct {
 	PolicyID          *string
 	EndpointIDs       []string
 	LivePhotoPairKey  string
+	LiveContentID     string
+	Tags              []string
 	IsPublic          bool
 }
 
 // UploadService handles BLAKE3 precheck, streaming intake, camera path flattening,
 // Live Photo dual-track pairing, replica routing, derivative generation, and Public Edge sync.
 type UploadService struct {
-	cfg         *config.Config
-	store       Store
-	media       domain.MediaProcessor
-	pairer      domain.LivePhotoPairer
-	build       domain.DriverBuilder
-	resolver    domain.PathResolver
-	replicator  domain.ReplicationManager
-	derivatives *cache.DerivativeStore
-	pairKeys    *cache.TTLCache[string]
+	cfg          *config.Config
+	store        Store
+	sessions     UploadSessionStore
+	media        domain.MediaProcessor
+	pairer       domain.LivePhotoPairer
+	build        domain.DriverBuilder
+	resolver     domain.PathResolver
+	replicator   domain.ReplicationManager
+	derivatives  *cache.DerivativeStore
+	pairKeys     *cache.TTLCache[string]
+	sessionMu    sync.Mutex
+	sessionLocks map[string]*sessionLock
 }
 
 // NewUploadService constructs an UploadService from Dependencies.
 func NewUploadService(d Dependencies) *UploadService {
+	sessionStore, ok := d.Store.(UploadSessionStore)
+	if !ok {
+		sessionStore = newMemUploadSessionStore()
+	}
 	return &UploadService{
-		cfg:         d.Config,
-		store:       d.Store,
-		media:       d.MediaProcessor,
-		pairer:      d.LivePhotoPairer,
-		build:       d.DriverBuilder,
-		resolver:    d.PathResolver,
-		replicator:  d.Replicator,
-		derivatives: d.Derivatives,
-		pairKeys:    cache.NewTTLCache[string](8192),
+		cfg:          d.Config,
+		store:        d.Store,
+		sessions:     sessionStore,
+		media:        d.MediaProcessor,
+		pairer:       d.LivePhotoPairer,
+		build:        d.DriverBuilder,
+		resolver:     d.PathResolver,
+		replicator:   d.Replicator,
+		derivatives:  d.Derivatives,
+		pairKeys:     cache.NewTTLCache[string](8192),
+		sessionLocks: make(map[string]*sessionLock),
 	}
 }
 
-// Precheck performs instant BLAKE3 deduplication lookup across primary and Live Photo video hashes.
+// Precheck performs instant BLAKE3 deduplication lookup across primary and Live Photo video hashes
+// and reports replica completeness per matched asset.
 func (s *UploadService) Precheck(ctx context.Context, items []PrecheckItem) ([]PrecheckResult, error) {
 	hashes := make([]string, 0, len(items))
 	for _, it := range items {
@@ -102,14 +130,71 @@ func (s *UploadService) Precheck(ctx context.Context, items []PrecheckItem) ([]P
 	if err != nil {
 		return nil, err
 	}
+
+	assetIDSet := make(map[string]struct{}, len(found))
+	assetIDs := make([]string, 0, len(found))
+	for _, id := range found {
+		if _, seen := assetIDSet[id]; !seen {
+			assetIDSet[id] = struct{}{}
+			assetIDs = append(assetIDs, id)
+		}
+	}
+
+	summaries := make(map[string]domain.ReplicaHealthSummary, len(assetIDs))
+	if len(assetIDs) > 0 {
+		if prs, ok := s.store.(PrecheckReplicaStore); ok {
+			summaries, err = prs.ListReplicaHealthSummary(ctx, assetIDs)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			for _, id := range assetIDs {
+				asset, gerr := s.store.GetAsset(ctx, id)
+				if errors.Is(gerr, domain.ErrNotFound) {
+					continue
+				}
+				if gerr != nil {
+					return nil, gerr
+				}
+				sum := domain.ReplicaHealthSummary{
+					TotalReplicas: len(asset.Replicas),
+					EndpointIDs:   []string{},
+				}
+				epSeen := make(map[string]struct{}, len(asset.Replicas))
+				for _, rep := range asset.Replicas {
+					if rep.Status == domain.ReplicaStatusHealthy {
+						sum.HealthyReplicas++
+						if _, seen := epSeen[rep.EndpointID]; !seen {
+							epSeen[rep.EndpointID] = struct{}{}
+							sum.EndpointIDs = append(sum.EndpointIDs, rep.EndpointID)
+						}
+					}
+				}
+				sort.Strings(sum.EndpointIDs)
+				summaries[id] = sum
+			}
+		}
+	}
+
 	results := make([]PrecheckResult, 0, len(items))
 	for _, it := range items {
 		h := strings.ToLower(strings.TrimSpace(it.Blake3))
-		r := PrecheckResult{Blake3: h}
+		r := PrecheckResult{
+			Blake3:      h,
+			EndpointIDs: []string{},
+		}
 		if id, ok := found[h]; ok {
 			idCopy := id
 			r.Exists = true
 			r.AssetID = &idCopy
+			if sum, ok := summaries[id]; ok {
+				r.HealthyReplicas = sum.HealthyReplicas
+				r.TotalReplicas = sum.TotalReplicas
+				if len(sum.EndpointIDs) > 0 {
+					r.EndpointIDs = append([]string{}, sum.EndpointIDs...)
+				}
+				r.ReplicaComplete = r.Exists && sum.TotalReplicas > 0 && sum.HealthyReplicas == sum.TotalReplicas
+			}
 		}
 		results = append(results, r)
 	}
@@ -128,22 +213,27 @@ func (s *UploadService) CreateBatch(ctx context.Context, in CreateBatchInput) (*
 
 // Upload ingests a photo, Live Photo pair, or standalone video with streaming BLAKE3 hashing.
 func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Asset, error) {
-	if in.File == nil || strings.TrimSpace(in.Filename) == "" {
+	if (in.File == nil && in.verified == nil) || strings.TrimSpace(in.Filename) == "" {
 		return nil, fmt.Errorf("%w: file is required", domain.ErrBadRequest)
 	}
-	tmpDir := "./data/tmp"
-	if s.cfg != nil && s.cfg.UploadTmpDir != "" {
-		tmpDir = s.cfg.UploadTmpDir
-	}
+	tmpDir := s.uploadTmpDir()
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create upload temp dir: %w", err)
 	}
 
-	primaryPath, primaryHash, primarySize, detectedMIME, err := streamToTempAndHash(in.File, tmpDir, in.Filename, in.ContentType)
-	if err != nil {
-		return nil, err
+	var primaryPath, primaryHash, detectedMIME string
+	var primarySize int64
+	var err error
+	if file := in.verified; file != nil {
+		primaryPath, primaryHash, primarySize = file.path, file.hash, file.size
+		detectedMIME = resolveMIMEType(in.Filename, in.ContentType, nil)
+	} else {
+		primaryPath, primaryHash, primarySize, detectedMIME, err = streamToTempAndHash(in.File, tmpDir, in.Filename, in.ContentType)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(primaryPath)
 	}
-	defer func() { _ = os.Remove(primaryPath) }()
 
 	var motionPath, motionHash, motionMIME string
 	var motionSize int64
@@ -159,7 +249,14 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 	// Return existing asset cleanly if content hash already exists.
 	if existing, err := s.store.GetAssetByPrimaryBlake3(ctx, primaryHash); err == nil {
 		if hasMotion && existing.MediaType == domain.MediaTypePhoto && existing.LiveVideoBlake3 == nil {
-			return s.attachMotionToExisting(ctx, existing, motionPath, motionHash, motionSize, in.MotionFilename, motionMIME, in)
+			promoted, perr := s.attachMotionToExisting(ctx, existing, motionPath, motionHash, motionSize, in.MotionFilename, motionMIME, in)
+			if perr != nil {
+				return nil, perr
+			}
+			existing = promoted
+		}
+		if len(in.Tags) > 0 {
+			return s.tagAndGetAsset(ctx, existing.ID, in.Tags)
 		}
 		return existing, nil
 	} else if !errors.Is(err, domain.ErrNotFound) {
@@ -332,7 +429,6 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 				slog.Warn("video inspection failed", "filename", filePart, "err", err)
 			}
 			if pb, pw, ph, err := s.media.ExtractVideoPoster(ctx, primaryPath); err == nil && len(pb) > 0 {
-				posterBytes = pb
 				if asset.Width == 0 {
 					asset.Width = pw
 					asset.Height = ph
@@ -343,6 +439,8 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 				}); err == nil && dr != nil {
 					thumbBytes = dr.ThumbWebP
 					previewBytes = dr.PreviewWebP
+					// ffmpeg returns PNG. The poster endpoint and Public Edge serve WebP.
+					posterBytes = dr.PreviewWebP
 					asset.ThumbHash = dr.ThumbHash
 				}
 			} else if err != nil {
@@ -426,6 +524,12 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 					slog.Warn("live photo motion inspection failed", "filename", mf, "err", err)
 				}
 			}
+		}
+	}
+
+	if asset.LiveContentID == nil {
+		if cid := strings.TrimSpace(in.LiveContentID); cid != "" {
+			asset.LiveContentID = &cid
 		}
 	}
 
@@ -589,7 +693,16 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 	if created.IsPublic {
 		_ = s.SyncAssetToPublicEdge(ctx, created.ID, nil)
 	}
-	return s.store.GetAsset(ctx, created.ID)
+	return s.tagAndGetAsset(ctx, created.ID, in.Tags)
+}
+
+func (s *UploadService) tagAndGetAsset(ctx context.Context, id string, tags []string) (*domain.Asset, error) {
+	if len(tags) > 0 {
+		if _, err := s.store.BatchTagAssets(ctx, []string{id}, tags, nil); err != nil {
+			return nil, fmt.Errorf("apply upload tags: %w", err)
+		}
+	}
+	return s.store.GetAsset(ctx, id)
 }
 
 func (s *UploadService) attachMotionToExisting(ctx context.Context, existing *domain.Asset, motionPath, motionHash string, motionSize int64, motionFilename, motionMIME string, in UploadInput) (*domain.Asset, error) {
@@ -653,8 +766,15 @@ func (s *UploadService) attachMotionToExisting(ctx context.Context, existing *do
 	var durationMS *int
 	var codec *string
 	var fps *float64
+	var liveID *string
+	if cid := strings.TrimSpace(in.LiveContentID); cid != "" {
+		liveID = &cid
+	}
 	if s.media != nil {
 		if vm, err := s.media.InspectVideo(ctx, motionPath); err == nil && vm != nil {
+			if vm.LiveContentID != nil {
+				liveID = vm.LiveContentID
+			}
 			if vm.DurationMS > 0 {
 				d := vm.DurationMS
 				durationMS = &d
@@ -672,6 +792,7 @@ func (s *UploadService) attachMotionToExisting(ctx context.Context, existing *do
 	motionAsset, err := s.store.CreateAsset(ctx, domain.Asset{
 		FolderID:         existing.FolderID,
 		UploadBatchID:    in.BatchID,
+		LiveContentID:    liveID,
 		MediaType:        domain.MediaTypeVideo,
 		OriginalFilename: path.Base(motionRel),
 		OriginalRelPath:  motionRel,

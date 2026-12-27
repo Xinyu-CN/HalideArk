@@ -3,10 +3,15 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +56,65 @@ func NewMediaDeliveryService(d Dependencies, shares *ShareAlbumService) *MediaDe
 		shareLRU:    d.ShareLRU,
 		shares:      shares,
 	}
+}
+
+func normalizeSignedStreamTarget(component domain.ComponentType, variant domain.MediaVariant) (domain.ComponentType, domain.MediaVariant) {
+	if component == "" {
+		component = domain.ComponentPrimary
+	}
+	if variant == "" {
+		variant = domain.MediaVariantPreview
+	}
+	return component, variant
+}
+
+func (s *MediaDeliveryService) computeStreamHMAC(assetID string, component domain.ComponentType, variant domain.MediaVariant, download bool, expUnix int64) ([]byte, bool) {
+	if s.cfg == nil || s.cfg.JWTSecret == "" || assetID == "" {
+		return nil, false
+	}
+	component, variant = normalizeSignedStreamTarget(component, variant)
+	payload := fmt.Sprintf("%s|%s|%s|%t|%d", assetID, component, variant, download, expUnix)
+	mac := hmac.New(sha256.New, []byte(s.cfg.JWTSecret))
+	_, _ = mac.Write([]byte(payload))
+	return mac.Sum(nil), true
+}
+
+// MintSignedStreamURL creates a short-lived HMAC-SHA256 signed media stream URL suitable for
+// iOS AVPlayer and AVURLAsset range requests without custom Authorization headers.
+func (s *MediaDeliveryService) MintSignedStreamURL(assetID string, component domain.ComponentType, variant domain.MediaVariant, download bool, ttl time.Duration) (string, time.Time) {
+	if ttl <= 0 {
+		ttl = 900 * time.Second
+	}
+	ttl = max(time.Minute, min(time.Hour, ttl))
+	component, variant = normalizeSignedStreamTarget(component, variant)
+	expiresAt := time.Now().UTC().Add(ttl).Truncate(time.Second)
+	expUnix := expiresAt.Unix()
+	sum, _ := s.computeStreamHMAC(assetID, component, variant, download, expUnix)
+	sigHex := hex.EncodeToString(sum)
+	q := url.Values{}
+	q.Set("component", string(component))
+	q.Set("variant", string(variant))
+	q.Set("download", strconv.FormatBool(download))
+	q.Set("exp", strconv.FormatInt(expUnix, 10))
+	q.Set("sig", sigHex)
+	signedURL := fmt.Sprintf("/api/v1/media/stream/%s?%s", url.PathEscape(assetID), q.Encode())
+	return signedURL, expiresAt
+}
+
+// VerifySignedStreamParams validates expiry and constant-time HMAC-SHA256 signature for a signed media stream request.
+func (s *MediaDeliveryService) VerifySignedStreamParams(assetID string, component domain.ComponentType, variant domain.MediaVariant, download bool, expUnix int64, sigHex string) bool {
+	if len(sigHex) != 2*sha256.Size || time.Now().Unix() >= expUnix {
+		return false
+	}
+	gotSig, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return false
+	}
+	expectedSig, ok := s.computeStreamHMAC(assetID, component, variant, download, expUnix)
+	if !ok {
+		return false
+	}
+	return hmac.Equal(gotSig, expectedSig)
 }
 
 // ServeAdminThumb serves the local 600px WebP thumbnail (or video poster) to the authenticated admin.
@@ -408,6 +472,7 @@ func (s *MediaDeliveryService) streamOriginal(ctx context.Context, w http.Respon
 			filename = *asset.LiveVideoFilename
 		}
 	}
+	contentType = normalizeMediaMIME(filename, contentType)
 
 	// Cloud S3 and AList endpoints return short-lived 302 presigned/direct URLs preserving HTTP Range.
 	if ep.DriverType == domain.EndpointS3 || ep.DriverType == domain.EndpointAList {
@@ -427,6 +492,7 @@ func (s *MediaDeliveryService) streamOriginal(ctx context.Context, w http.Respon
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("Accept-Ranges", "bytes")
 
 	// Local drivers implement ReadSeekDriver for zero-copy http.ServeContent (HTTP 206 Partial Content).
 	if rs, ok := drv.(domain.ReadSeekDriver); ok {
@@ -458,20 +524,27 @@ func (s *MediaDeliveryService) streamOriginal(ctx context.Context, w http.Respon
 			if end < 0 || end >= totalSize {
 				end = totalSize - 1
 			}
-			w.Header().Set("Accept-Ranges", "bytes")
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, totalSize))
 			w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
 			w.WriteHeader(http.StatusPartialContent)
-			_, _ = io.Copy(w, rc)
+			if r.Method != http.MethodHead {
+				_, _ = io.Copy(w, rc)
+			}
 			return nil
 		}
+	}
+	if r.Method == http.MethodHead {
+		if rep.ExpectedSize > 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(rep.ExpectedSize, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+		return nil
 	}
 	rc, err := drv.Open(ctx, rep.StorageRelPath)
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	w.Header().Set("Accept-Ranges", "bytes")
 	if rep.ExpectedSize > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(rep.ExpectedSize, 10))
 	}
@@ -569,6 +642,33 @@ func detectImageContentType(data []byte, fallback string) string {
 		return fallback
 	}
 	return http.DetectContentType(data)
+}
+
+func normalizeMediaMIME(filename, contentType string) string {
+	switch strings.ToLower(path.Ext(filename)) {
+	case ".mov":
+		return "video/quicktime"
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".heic":
+		return "image/heic"
+	case ".heif":
+		return "image/heif"
+	case ".dng":
+		return "image/x-adobe-dng"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".avif":
+		return "image/avif"
+	}
+	if ct := strings.TrimSpace(contentType); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
 }
 
 func safeDownloadName(original, contentType string) string {

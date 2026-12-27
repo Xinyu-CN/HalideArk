@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"luminavault/backend/internal/auth"
@@ -18,16 +19,23 @@ type AuthTokens struct {
 	User         *domain.AdminUser
 }
 
-// AuthService manages single-admin authentication and refresh-token revocation.
+// AuthService manages single-admin authentication and per-session refresh-token rotation.
 type AuthService struct {
-	store   Store
-	tokens  *auth.Manager
-	limiter *cache.RateLimiter
+	store       Store
+	tokens      *auth.Manager
+	limiter     *cache.RateLimiter
+	rotatedJTIs *cache.TTLCache[bool]
+	rotateMu    sync.Mutex
 }
 
 // NewAuthService constructs an AuthService.
 func NewAuthService(store Store, tokens *auth.Manager, limiter *cache.RateLimiter) *AuthService {
-	return &AuthService{store: store, tokens: tokens, limiter: limiter}
+	return &AuthService{
+		store:       store,
+		tokens:      tokens,
+		limiter:     limiter,
+		rotatedJTIs: cache.NewTTLCache[bool](4096),
+	}
 }
 
 // Login validates administrator credentials and issues access and refresh tokens.
@@ -55,7 +63,8 @@ func (s *AuthService) Login(ctx context.Context, clientIP, username, password st
 	return s.issuePair(user)
 }
 
-// Refresh verifies a refresh token signature, expiry, and server-side token version.
+// Refresh verifies a refresh token signature, expiry, single-use jti rotation state,
+// and server-side token version without invalidating sibling sessions on other devices.
 func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*AuthTokens, error) {
 	claims, err := s.tokens.ParseRefresh(refreshToken)
 	if err != nil {
@@ -68,7 +77,21 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*AuthTo
 	if claims.Version != user.RefreshTokenVersion {
 		return nil, domain.ErrUnauthorized
 	}
-	return s.issuePair(user)
+	s.rotateMu.Lock()
+	defer s.rotateMu.Unlock()
+	if claims.ID != "" {
+		if spent, ok := s.rotatedJTIs.Get(claims.ID); ok && spent {
+			return nil, domain.ErrUnauthorized
+		}
+	}
+	pair, err := s.issuePair(user)
+	if err != nil {
+		return nil, err
+	}
+	if claims.ID != "" {
+		s.rotatedJTIs.Set(claims.ID, true, s.tokens.RefreshTTL())
+	}
+	return pair, nil
 }
 
 // Logout invalidates all outstanding refresh tokens for the administrator.

@@ -438,3 +438,37 @@ type DerivativeTask struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
 }
+
+// ReplicaHealthSummary aggregates replica counts and healthy endpoint IDs for one asset.
+type ReplicaHealthSummary struct {
+	HealthyReplicas int
+	TotalReplicas   int
+	EndpointIDs     []string
+}
+
+// UploadSession tracks a resumable chunked upload for large mobile videos and RAW assets.
+type UploadSession struct {
+	ID                string    `json:"session_id"`
+	Filename          string    `json:"filename"`
+	RelPath           string    `json:"rel_path"`
+	MimeType          string    `json:"mime_type"`
+	ExpectedBlake3    string    `json:"expected_blake3"`
+	TotalSize         int64     `json:"total_size"`
+	ChunkSize         int       `json:"chunk_size"`
+	TotalChunks       int       `json:"total_chunks"`
+	UploadedChunks    []int     `json:"uploaded_chunks"`
+	UploadSource      string    `json:"upload_source"`
+	FlattenCameraDirs bool      `json:"flatten_camera_dirs"`
+	PolicyID          *string   `json:"policy_id,omitempty"`
+	EndpointIDs       []string  `json:"endpoint_ids"`
+	Tags              []string  `json:"tags"`
+	BatchID           *string   `json:"batch_id,omitempty"`
+	LivePhotoPairKey  string    `json:"live_photo_pair_key,omitempty"`
+	PairAssetID       *string   `json:"pair_asset_id,omitempty"`
+	IsPublic          bool      `json:"is_public"`
+	Status            string    `json:"status"`
+	AssetID           *string   `json:"asset_id,omitempty"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}

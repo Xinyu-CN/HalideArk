@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -201,6 +203,7 @@ func (s *server) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
 		ContentType:      hdr.Header.Get("Content-Type"),
 		RelPath:          r.FormValue("rel_path"),
 		LivePhotoPairKey: r.FormValue("live_photo_pair_key"),
+		LiveContentID:    strings.TrimSpace(r.FormValue("live_content_id")),
 	}
 	if mfile, mhdr, merr := r.FormFile("motion_file"); merr == nil {
 		defer mfile.Close()
@@ -226,6 +229,13 @@ func (s *server) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
 		for _, id := range strings.Split(v, ",") {
 			if id = strings.TrimSpace(id); id != "" {
 				in.EndpointIDs = append(in.EndpointIDs, id)
+			}
+		}
+	}
+	if v := strings.TrimSpace(r.FormValue("tags")); v != "" {
+		for _, tag := range strings.Split(v, ",") {
+			if tag = strings.TrimSpace(tag); tag != "" {
+				in.Tags = append(in.Tags, tag)
 			}
 		}
 	}
@@ -380,6 +390,71 @@ func (s *server) handleGetAssetMedia(w http.ResponseWriter, r *http.Request) {
 	download, _ := strconv.ParseBool(r.URL.Query().Get("download"))
 	if err := s.svc.Media.ServeAdminMedia(r.Context(), w, r, service.MediaRequest{
 		AssetID:   chi.URLParam(r, "assetId"),
+		Variant:   variant,
+		Component: component,
+		Download:  download,
+		IPAddress: s.clientIP(r),
+		UserAgent: r.UserAgent(),
+	}); err != nil {
+		writeError(w, err)
+	}
+}
+
+func (s *server) handleMintSignedMediaURL(w http.ResponseWriter, r *http.Request) {
+	assetID := chi.URLParam(r, "assetId")
+	asset, err := s.svc.Library.GetAsset(r.Context(), assetID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	component := domain.ComponentType(strings.TrimSpace(r.URL.Query().Get("component")))
+	if component == "" {
+		component = domain.ComponentPrimary
+	}
+	if component != domain.ComponentPrimary && component != domain.ComponentLiveVideo {
+		writeError(w, domain.ErrBadRequest)
+		return
+	}
+	variant := domain.MediaVariant(strings.TrimSpace(r.URL.Query().Get("variant")))
+	if variant == "" {
+		variant = domain.MediaVariantPreview
+	}
+	if variant != domain.MediaVariantPreview && variant != domain.MediaVariantOriginal && variant != domain.MediaVariantPoster {
+		writeError(w, domain.ErrBadRequest)
+		return
+	}
+	download, _ := strconv.ParseBool(r.URL.Query().Get("download"))
+	ttlSec := max(60, min(3600, queryInt(r, "ttl", 900)))
+	signedURL, expiresAt := s.svc.Media.MintSignedStreamURL(asset.ID, component, variant, download, time.Duration(ttlSec)*time.Second)
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"url":        signedURL,
+		"expires_at": expiresAt,
+	})
+}
+
+func (s *server) handleGetSignedMediaStream(w http.ResponseWriter, r *http.Request) {
+	assetID := chi.URLParam(r, "assetId")
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["sig"]) != 1 || len(q["exp"]) != 1 || len(q["component"]) > 1 || len(q["variant"]) > 1 || len(q["download"]) > 1 {
+		writeError(w, domain.ErrForbidden)
+		return
+	}
+	component := domain.ComponentType(q.Get("component"))
+	variant := domain.MediaVariant(q.Get("variant"))
+	download := q.Get("download") == "true"
+	if q.Has("download") && q.Get("download") != strconv.FormatBool(download) {
+		writeError(w, domain.ErrForbidden)
+		return
+	}
+	expUnix, err := strconv.ParseInt(q.Get("exp"), 10, 64)
+	if err != nil || strconv.FormatInt(expUnix, 10) != q.Get("exp") ||
+		!s.svc.Media.VerifySignedStreamParams(assetID, component, variant, download, expUnix, q.Get("sig")) {
+		writeError(w, domain.ErrForbidden)
+		return
+	}
+	if err := s.svc.Media.ServeAdminMedia(r.Context(), w, r, service.MediaRequest{
+		AssetID:   assetID,
 		Variant:   variant,
 		Component: component,
 		Download:  download,
