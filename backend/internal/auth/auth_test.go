@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -37,6 +38,14 @@ func TestTokenRoundTrip(t *testing.T) {
 	rc, err := m.ParseRefresh(refresh)
 	if err != nil || rc.Version != 3 {
 		t.Fatalf("refresh parse: %v %+v", err, rc)
+	}
+	for _, id := range []string{c.ID, rc.ID} {
+		if _, err := hex.DecodeString(id); err != nil || len(id) != 16 {
+			t.Fatalf("invalid token ID %q", id)
+		}
+	}
+	if c.ID == rc.ID {
+		t.Fatal("access and refresh shared a token ID")
 	}
 	if _, err := m.ParseAccess(refresh); err == nil {
 		t.Fatal("refresh token must not parse as access")

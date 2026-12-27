@@ -25,538 +25,14 @@ import (
 	"luminavault/backend/internal/cache"
 	"luminavault/backend/internal/config"
 	"luminavault/backend/internal/domain"
-	"luminavault/backend/internal/repo"
 	"luminavault/backend/internal/service"
+	"luminavault/backend/internal/teststore"
 )
 
-type memStore struct {
-	mu       sync.Mutex
-	admin    *domain.AdminUser
-	eps      map[string]domain.StorageEndpoint
-	policies map[string]domain.StoragePolicy
-	folders  map[string]domain.Folder
-	tags     map[string]domain.Tag
-	assets   map[string]*domain.Asset
-	batches  map[string]*domain.UploadBatch
-	albums   map[string]domain.Album
-	shares   map[string]*domain.ShareLink
-	logs     []domain.ShareAccessLog
-	seq      int
-}
+type memStore = teststore.Store
 
 func newMemStore(t *testing.T) *memStore {
-	t.Helper()
-	hash, err := auth.HashPassword("admin-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	epID := "ep-local-1"
-	return &memStore{
-		admin: &domain.AdminUser{ID: "admin-1", Username: "admin", PasswordHash: hash, RefreshTokenVersion: 1},
-		eps: map[string]domain.StorageEndpoint{
-			epID: {ID: epID, Name: "local-primary", DriverType: domain.EndpointLocal, IsDefaultWrite: true, IsEnabled: true, ReadPriority: 10, Status: domain.EndpointStatusHealthy, Config: map[string]any{}},
-		},
-		policies: map[string]domain.StoragePolicy{
-			"pol-1": {ID: "pol-1", Name: "default", SyncEndpointIDs: []string{epID}, IsDefault: true},
-		},
-		folders: map[string]domain.Folder{},
-		tags:    map[string]domain.Tag{},
-		assets:  map[string]*domain.Asset{},
-		batches: map[string]*domain.UploadBatch{},
-		albums:  map[string]domain.Album{},
-		shares:  map[string]*domain.ShareLink{},
-	}
-}
-
-func (m *memStore) nextID(prefix string) string {
-	m.seq++
-	return fmt.Sprintf("%s-%d", prefix, m.seq)
-}
-
-func (m *memStore) Ping(context.Context) error { return nil }
-func (m *memStore) GetAdminByUsername(_ context.Context, u string) (*domain.AdminUser, error) {
-	if m.admin.Username != u {
-		return nil, domain.ErrNotFound
-	}
-	c := *m.admin
-	return &c, nil
-}
-func (m *memStore) GetAdminByID(_ context.Context, id string) (*domain.AdminUser, error) {
-	if m.admin.ID != id {
-		return nil, domain.ErrNotFound
-	}
-	c := *m.admin
-	return &c, nil
-}
-func (m *memStore) UpdateAdminLastLogin(_ context.Context, _ string, at time.Time) error {
-	m.admin.LastLoginAt = &at
-	return nil
-}
-func (m *memStore) BumpRefreshTokenVersion(context.Context, string) error {
-	m.admin.RefreshTokenVersion++
-	return nil
-}
-func (m *memStore) ListEndpoints(context.Context) ([]domain.StorageEndpoint, error) {
-	out := make([]domain.StorageEndpoint, 0, len(m.eps))
-	for _, ep := range m.eps {
-		out = append(out, ep)
-	}
-	return out, nil
-}
-func (m *memStore) GetEndpoint(_ context.Context, id string) (*domain.StorageEndpoint, error) {
-	ep, ok := m.eps[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	return &ep, nil
-}
-func (m *memStore) GetPublicEdgeEndpoint(context.Context) (*domain.StorageEndpoint, error) {
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) CreateEndpoint(_ context.Context, in domain.StorageEndpoint) (*domain.StorageEndpoint, error) {
-	in.ID = m.nextID("ep")
-	m.eps[in.ID] = in
-	return &in, nil
-}
-func (m *memStore) UpdateEndpoint(_ context.Context, in domain.StorageEndpoint) (*domain.StorageEndpoint, error) {
-	m.eps[in.ID] = in
-	return &in, nil
-}
-func (m *memStore) DeleteEndpoint(_ context.Context, id string) error {
-	delete(m.eps, id)
-	return nil
-}
-func (m *memStore) UpdateEndpointStatus(context.Context, string, domain.EndpointStatus, *string, time.Time) error {
-	return nil
-}
-func (m *memStore) ListPolicies(context.Context) ([]domain.StoragePolicy, error) {
-	out := make([]domain.StoragePolicy, 0, len(m.policies))
-	for _, p := range m.policies {
-		out = append(out, p)
-	}
-	return out, nil
-}
-func (m *memStore) GetPolicy(_ context.Context, id string) (*domain.StoragePolicy, error) {
-	p, ok := m.policies[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	return &p, nil
-}
-func (m *memStore) GetDefaultPolicy(context.Context) (*domain.StoragePolicy, error) {
-	for _, p := range m.policies {
-		if p.IsDefault {
-			c := p
-			return &c, nil
-		}
-	}
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) CreatePolicy(_ context.Context, in domain.StoragePolicy) (*domain.StoragePolicy, error) {
-	in.ID = m.nextID("pol")
-	m.policies[in.ID] = in
-	return &in, nil
-}
-func (m *memStore) UpdatePolicy(_ context.Context, in domain.StoragePolicy) (*domain.StoragePolicy, error) {
-	m.policies[in.ID] = in
-	return &in, nil
-}
-func (m *memStore) DeletePolicy(_ context.Context, id string) error {
-	delete(m.policies, id)
-	return nil
-}
-func (m *memStore) UpsertReplica(_ context.Context, r domain.AssetReplica) (*domain.AssetReplica, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if r.ID == "" {
-		r.ID = m.nextID("rep")
-	}
-	a, ok := m.assets[r.AssetID]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	for i := range a.Replicas {
-		if a.Replicas[i].EndpointID == r.EndpointID && a.Replicas[i].ComponentType == r.ComponentType {
-			a.Replicas[i] = r
-			return &r, nil
-		}
-	}
-	a.Replicas = append(a.Replicas, r)
-	return &r, nil
-}
-func (m *memStore) UpdateReplicaStatusByKey(context.Context, string, string, domain.ComponentType, domain.ReplicaStatus, *int64, string) error {
-	return nil
-}
-func (m *memStore) UpdateReplicaScrubStatus(context.Context, string, domain.ReplicaStatus, *int64, bool, string) error {
-	return nil
-}
-func (m *memStore) UpdateReplicaPath(context.Context, string, string) error { return nil }
-func (m *memStore) ListAnomalies(context.Context, *string, *domain.ReplicaStatus) ([]domain.AssetReplica, error) {
-	return []domain.AssetReplica{}, nil
-}
-func (m *memStore) ListReplicasForScrub(context.Context, *string) ([]domain.ScrubReplicaTarget, error) {
-	return nil, nil
-}
-func (m *memStore) ListReplicasForHeal(context.Context, []string, *string) ([]domain.AssetReplica, error) {
-	return nil, nil
-}
-func (m *memStore) ListReplicasByAsset(_ context.Context, id string) ([]domain.AssetReplica, error) {
-	a, ok := m.assets[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	return a.Replicas, nil
-}
-func (m *memStore) LookupStoragePathHash(context.Context, string, string) (string, bool, error) {
-	return "", false, nil
-}
-func (m *memStore) CreateScrubJob(_ context.Context, j domain.ScrubJob) (*domain.ScrubJob, error) {
-	j.ID = m.nextID("job")
-	return &j, nil
-}
-func (m *memStore) UpdateScrubJob(context.Context, domain.ScrubJob) error { return nil }
-func (m *memStore) ListScrubJobs(context.Context, int) ([]domain.ScrubJob, error) {
-	return []domain.ScrubJob{}, nil
-}
-func (m *memStore) ListFolders(context.Context) ([]domain.Folder, error) {
-	out := make([]domain.Folder, 0, len(m.folders))
-	for _, f := range m.folders {
-		out = append(out, f)
-	}
-	return out, nil
-}
-func (m *memStore) GetFolder(_ context.Context, id string) (*domain.Folder, error) {
-	f, ok := m.folders[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	return &f, nil
-}
-func (m *memStore) GetFolderByDisplayPath(_ context.Context, dp string) (*domain.Folder, error) {
-	for _, f := range m.folders {
-		if f.DisplayPath == dp {
-			c := f
-			return &c, nil
-		}
-	}
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) GetFolderTree(context.Context) ([]*domain.FolderNode, error) {
-	return []*domain.FolderNode{}, nil
-}
-func (m *memStore) EnsureFolderPath(_ context.Context, raw string) (*domain.Folder, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	norm, err := repo.NormalizeDisplayPath(raw)
-	if err != nil || norm == "" {
-		return nil, err
-	}
-	for _, f := range m.folders {
-		if f.DisplayPath == norm {
-			c := f
-			return &c, nil
-		}
-	}
-	f := domain.Folder{ID: m.nextID("fld"), Name: repo.BaseName(norm), DisplayPath: norm, TreePath: repo.BuildTreePath(norm)}
-	m.folders[f.ID] = f
-	return &f, nil
-}
-func (m *memStore) CreateFolder(ctx context.Context, raw string) (*domain.FolderNode, error) {
-	f, err := m.EnsureFolderPath(ctx, raw)
-	if err != nil {
-		return nil, err
-	}
-	return &domain.FolderNode{ID: f.ID, Name: f.Name, DisplayPath: f.DisplayPath, TreePath: f.TreePath, Children: []*domain.FolderNode{}}, nil
-}
-func (m *memStore) RenameFolder(_ context.Context, id, name string) (*domain.FolderNode, error) {
-	f, ok := m.folders[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	f.Name = name
-	f.DisplayPath = name
-	m.folders[id] = f
-	return &domain.FolderNode{ID: f.ID, Name: f.Name, DisplayPath: f.DisplayPath, TreePath: f.TreePath, Children: []*domain.FolderNode{}}, nil
-}
-func (m *memStore) DeleteFolder(_ context.Context, id string) error {
-	delete(m.folders, id)
-	return nil
-}
-func (m *memStore) BatchTagSubtree(context.Context, string, []string, []string) (int, error) {
-	return 0, nil
-}
-func (m *memStore) ListSubtreeAssets(context.Context, string) ([]domain.Asset, error) {
-	return nil, nil
-}
-func (m *memStore) ListTags(context.Context) ([]domain.Tag, error) { return []domain.Tag{}, nil }
-func (m *memStore) CreateTag(_ context.Context, name string) (*domain.Tag, error) {
-	t := domain.Tag{ID: m.nextID("tag"), Name: name}
-	m.tags[t.ID] = t
-	return &t, nil
-}
-func (m *memStore) DeleteTag(_ context.Context, id string) error { delete(m.tags, id); return nil }
-func (m *memStore) CreateUploadBatch(_ context.Context, b domain.UploadBatch) (*domain.UploadBatch, error) {
-	b.ID = m.nextID("batch")
-	b.Status = "OPEN"
-	m.batches[b.ID] = &b
-	return &b, nil
-}
-func (m *memStore) GetUploadBatch(_ context.Context, id string) (*domain.UploadBatch, error) {
-	b, ok := m.batches[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	return b, nil
-}
-func (m *memStore) IncrementUploadBatchFiles(_ context.Context, id string, fd, pd int) error {
-	if b, ok := m.batches[id]; ok {
-		b.TotalFiles += fd
-		b.PairedLivePhotos += pd
-	}
-	return nil
-}
-func (m *memStore) FinalizeUploadBatch(_ context.Context, id, st string, paired int, at *time.Time) (*domain.UploadBatch, error) {
-	b, ok := m.batches[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	b.Status = st
-	b.PairedLivePhotos = paired
-	b.FinalizedAt = at
-	return b, nil
-}
-func (m *memStore) ListBatchAssets(context.Context, string) ([]domain.Asset, error) {
-	return nil, nil
-}
-func (m *memStore) PrecheckBlake3(_ context.Context, hashes []string) (map[string]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	res := map[string]string{}
-	want := map[string]bool{}
-	for _, h := range hashes {
-		want[h] = true
-	}
-	for _, a := range m.assets {
-		if want[a.PrimaryBlake3] {
-			res[a.PrimaryBlake3] = a.ID
-		}
-		if a.LiveVideoBlake3 != nil && want[*a.LiveVideoBlake3] {
-			res[*a.LiveVideoBlake3] = a.ID
-		}
-	}
-	return res, nil
-}
-func (m *memStore) CreateAsset(_ context.Context, a domain.Asset) (*domain.Asset, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	a.ID = m.nextID("asset")
-	a.CreatedAt = time.Now()
-	a.UpdatedAt = a.CreatedAt
-	if a.Tags == nil {
-		a.Tags = []domain.Tag{}
-	}
-	if a.Replicas == nil {
-		a.Replicas = []domain.AssetReplica{}
-	}
-	if a.FolderID != nil {
-		if f, ok := m.folders[*a.FolderID]; ok {
-			fp := f.DisplayPath
-			a.FolderPath = &fp
-		}
-	}
-	cp := a
-	m.assets[a.ID] = &cp
-	return &cp, nil
-}
-func (m *memStore) GetAsset(_ context.Context, id string) (*domain.Asset, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	a, ok := m.assets[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	cp := *a
-	return &cp, nil
-}
-func (m *memStore) GetAssetByPrimaryBlake3(_ context.Context, h string) (*domain.Asset, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, a := range m.assets {
-		if a.PrimaryBlake3 == h {
-			cp := *a
-			return &cp, nil
-		}
-	}
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) UpdateAsset(_ context.Context, id string, _ repo.UpdateAssetFields) (*domain.Asset, error) {
-	return m.GetAsset(context.Background(), id)
-}
-func (m *memStore) UpdateAssetDerivatives(_ context.Context, id, th string, tr, pr bool, w, h int, _, _ *string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if a, ok := m.assets[id]; ok {
-		a.ThumbHash = th
-		a.ThumbReady = tr
-		a.PreviewReady = pr
-		if w > 0 {
-			a.Width = w
-			a.Height = h
-		}
-	}
-	return nil
-}
-func (m *memStore) UpdateAssetEdgeURLs(context.Context, string, *string, *string) error { return nil }
-func (m *memStore) UpdateAssetRelPath(context.Context, string, domain.ComponentType, string) error {
-	return nil
-}
-func (m *memStore) PromoteAssetToLivePhoto(context.Context, string, string, *int, *string, *float64) (*domain.Asset, error) {
-	return nil, nil
-}
-func (m *memStore) DeleteAsset(_ context.Context, id string) error { delete(m.assets, id); return nil }
-func (m *memStore) ListUploadSources(context.Context) ([]string, error) {
-	return []string{}, nil
-}
-func (m *memStore) ListAssets(context.Context, domain.AssetFilter) ([]domain.Asset, int, error) {
-	out := make([]domain.Asset, 0, len(m.assets))
-	for _, a := range m.assets {
-		out = append(out, *a)
-	}
-	return out, len(out), nil
-}
-func (m *memStore) BatchTagAssets(context.Context, []string, []string, []string) (int, error) {
-	return 0, nil
-}
-func (m *memStore) BatchUpdateAssets(context.Context, []string, *bool, *string, bool, *string) (int, error) {
-	return 0, nil
-}
-func (m *memStore) ListPublicGalleryAssets(context.Context, *domain.MediaType, int, int) ([]domain.Asset, int, error) {
-	return []domain.Asset{}, 0, nil
-}
-func (m *memStore) FindPublicAlbumForAsset(context.Context, string, string) (*domain.Album, error) {
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) ListAlbums(context.Context, bool) ([]domain.Album, error) {
-	return []domain.Album{}, nil
-}
-func (m *memStore) GetAlbum(_ context.Context, id string) (*domain.Album, error) {
-	al, ok := m.albums[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	return &al, nil
-}
-func (m *memStore) GetAlbumBySlug(context.Context, string, bool) (*domain.Album, error) {
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) CreateAlbum(_ context.Context, in domain.Album) (*domain.Album, error) {
-	in.ID = m.nextID("alb")
-	m.albums[in.ID] = in
-	return &in, nil
-}
-func (m *memStore) UpdateAlbum(_ context.Context, in domain.Album) (*domain.Album, error) {
-	m.albums[in.ID] = in
-	return &in, nil
-}
-func (m *memStore) DeleteAlbum(_ context.Context, id string) error { delete(m.albums, id); return nil }
-func (m *memStore) AddAlbumItems(context.Context, string, []string) (int, error) {
-	return 0, nil
-}
-func (m *memStore) RemoveAlbumItems(context.Context, string, []string) error { return nil }
-func (m *memStore) ListAlbumAssets(context.Context, string) ([]domain.Asset, error) {
-	return []domain.Asset{}, nil
-}
-func (m *memStore) CreateShare(_ context.Context, in domain.ShareLink, assetIDs []string) (*domain.ShareLink, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	in.ID = m.nextID("sh")
-	in.Token, _ = repo.GenerateShareToken()
-	in.ShareCode, _ = repo.GenerateShareCode()
-	in.HasPassword = in.PasswordHash != nil && *in.PasswordHash != ""
-	in.AssetCount = len(assetIDs)
-	cp := in
-	m.shares[in.ID] = &cp
-	return &cp, nil
-}
-func (m *memStore) ListShares(context.Context) ([]domain.ShareLink, error) {
-	out := make([]domain.ShareLink, 0, len(m.shares))
-	for _, s := range m.shares {
-		out = append(out, *s)
-	}
-	return out, nil
-}
-func (m *memStore) GetShareByID(_ context.Context, id string) (*domain.ShareLink, error) {
-	s, ok := m.shares[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	cp := *s
-	return &cp, nil
-}
-func (m *memStore) GetShareByToken(_ context.Context, token string) (*domain.ShareLink, error) {
-	for _, s := range m.shares {
-		if s.Token == token {
-			cp := *s
-			return &cp, nil
-		}
-	}
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) GetShareByCode(_ context.Context, code string) (*domain.ShareLink, error) {
-	for _, s := range m.shares {
-		if strings.EqualFold(s.ShareCode, code) {
-			cp := *s
-			return &cp, nil
-		}
-	}
-	return nil, domain.ErrNotFound
-}
-func (m *memStore) UpdateShare(_ context.Context, id string, in repo.UpdateShareFields) (*domain.ShareLink, error) {
-	s, ok := m.shares[id]
-	if !ok {
-		return nil, domain.ErrNotFound
-	}
-	if in.IsRevoked != nil {
-		s.IsRevoked = *in.IsRevoked
-	}
-	cp := *s
-	return &cp, nil
-}
-func (m *memStore) DeleteShare(_ context.Context, id string) error { delete(m.shares, id); return nil }
-func (m *memStore) IncrementShareViewCount(_ context.Context, id string) error {
-	if s, ok := m.shares[id]; ok {
-		s.ViewCount++
-	}
-	return nil
-}
-func (m *memStore) IsAssetInShare(context.Context, *domain.ShareLink, string) (bool, error) {
-	return true, nil
-}
-func (m *memStore) ListShareAssets(context.Context, *domain.ShareLink, *string, *domain.MediaType, int, int) ([]domain.Asset, int, []domain.SubfolderSummary, error) {
-	out := make([]domain.Asset, 0, len(m.assets))
-	for _, a := range m.assets {
-		out = append(out, *a)
-	}
-	return out, len(out), []domain.SubfolderSummary{}, nil
-}
-func (m *memStore) AppendShareAccessLog(_ context.Context, e domain.ShareAccessLog) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	e.ID = m.nextID("log")
-	e.CreatedAt = time.Now()
-	m.logs = append(m.logs, e)
-	return nil
-}
-func (m *memStore) ListShareAccessLogs(_ context.Context, shareID string, _ int) ([]domain.ShareAccessLog, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := []domain.ShareAccessLog{}
-	for _, l := range m.logs {
-		if l.ShareID == shareID {
-			out = append(out, l)
-		}
-	}
-	return out, nil
+	return teststore.New(t, t.TempDir())
 }
 
 type memDriver struct {
@@ -584,9 +60,24 @@ func (d *memDriver) Open(_ context.Context, rel string) (io.ReadCloser, error) {
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
-func (d *memDriver) OpenRange(ctx context.Context, rel string, _, _ int64) (io.ReadCloser, int64, error) {
-	rc, err := d.Open(ctx, rel)
-	return rc, -1, err
+func (d *memDriver) OpenRange(_ context.Context, rel string, start, end int64) (io.ReadCloser, int64, error) {
+	d.mu.Lock()
+	b, ok := d.objs[rel]
+	d.mu.Unlock()
+	if !ok {
+		return nil, 0, domain.ErrNotFound
+	}
+	size := int64(len(b))
+	if start < 0 || start >= size {
+		return nil, size, domain.ErrBadRequest
+	}
+	if end < 0 || end >= size {
+		end = size - 1
+	}
+	if end < start {
+		return nil, size, domain.ErrBadRequest
+	}
+	return io.NopCloser(bytes.NewReader(b[start : end+1])), size, nil
 }
 func (d *memDriver) Stat(_ context.Context, rel string) (*domain.StorageObjectInfo, error) {
 	d.mu.Lock()
@@ -735,16 +226,20 @@ func TestOpenAPIRouteCoverage(t *testing.T) {
 		if curPath != "" && strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "      ") {
 			verb := strings.TrimSuffix(strings.TrimSpace(line), ":")
 			switch verb {
-			case "get", "post", "put", "patch", "delete":
+			case "get", "head", "post", "put", "patch", "delete":
 				key := strings.ToUpper(verb) + " " + curPath
 				if !registered[key] {
 					missing = append(missing, key)
 				}
+				delete(registered, key)
 			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
+	}
+	if len(registered) > 0 {
+		t.Errorf("routes missing from openapi.yaml: %v", registered)
 	}
 	if len(missing) > 0 {
 		t.Fatalf("routes declared in openapi.yaml but missing from router: %v", missing)
@@ -938,5 +433,49 @@ func TestEndToEndAuthUploadShareWatermarkTrace(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected revoked refresh token to return 401, got %d", rec.Code)
+	}
+}
+
+func TestConcurrentRefreshKeepsWebSession(t *testing.T) {
+	router, _, _, _ := newTestRouter(t)
+	login := func() *http.Cookie {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"admin-secret"}`)))
+		for _, cookie := range rec.Result().Cookies() {
+			if cookie.Name == auth.RefreshCookie && cookie.HttpOnly {
+				return cookie
+			}
+		}
+		t.Fatalf("missing refresh cookie, login status %d", rec.Code)
+		return nil
+	}
+	mobile, web := login(), login()
+	var wg sync.WaitGroup
+	var accepted atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			body := fmt.Sprintf(`{"refresh_token":%q}`, mobile.Value)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/auth/refresh", strings.NewReader(body)))
+			switch rec.Code {
+			case 200:
+				accepted.Add(1)
+			case 401:
+			default:
+				t.Errorf("unexpected refresh response %d", rec.Code)
+			}
+		})
+	}
+	wg.Wait()
+	if accepted.Load() != 1 {
+		t.Fatalf("accepted %d refreshes for one token", accepted.Load())
+	}
+	req := httptest.NewRequest("POST", "/api/v1/auth/refresh", nil)
+	req.AddCookie(web)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != 200 || len(rec.Result().Cookies()) != 2 {
+		t.Fatalf("sibling web session failed to refresh: %d", rec.Code)
 	}
 }

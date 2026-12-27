@@ -360,3 +360,33 @@ CREATE TABLE IF NOT EXISTS derivative_tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_derivative_tasks_status ON derivative_tasks (status, created_at ASC);
+
+-- 16. Resumable chunked upload sessions for large 4K mobile videos and RAW assets
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    filename TEXT NOT NULL,
+    rel_path TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    expected_blake3 CHAR(64) NOT NULL,
+    total_size BIGINT NOT NULL CHECK (total_size > 0),
+    chunk_size INT NOT NULL CHECK (chunk_size > 0),
+    total_chunks INT NOT NULL CHECK (total_chunks > 0),
+    uploaded_chunks INT[] NOT NULL DEFAULT '{}',
+    upload_source TEXT NOT NULL DEFAULT '',
+    flatten_camera_dirs BOOLEAN NOT NULL DEFAULT TRUE,
+    policy_id UUID REFERENCES storage_policies(id) ON DELETE SET NULL,
+    endpoint_ids UUID[] NOT NULL DEFAULT '{}',
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    batch_id UUID REFERENCES upload_batches(id) ON DELETE SET NULL,
+    live_photo_pair_key TEXT NOT NULL DEFAULT '',
+    pair_asset_id UUID REFERENCES assets(id) ON DELETE SET NULL,
+    is_public BOOLEAN NOT NULL DEFAULT FALSE,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'COMPLETING', 'COMPLETED', 'EXPIRED', 'ABORTED')),
+    asset_id UUID REFERENCES assets(id) ON DELETE SET NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_upload_sessions_resume
+    ON upload_sessions (expected_blake3, total_size, status, expires_at DESC);

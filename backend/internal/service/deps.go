@@ -133,6 +133,28 @@ type AgentScanStore interface {
 	CompleteDerivativeTask(ctx context.Context, taskID string, errMsg string) (*domain.DerivativeTask, error)
 }
 
+// PrecheckReplicaStore is an optional extension implemented by *repo.Store
+// to batch-query replica health summaries during BLAKE3 precheck.
+type PrecheckReplicaStore interface {
+	ListReplicaHealthSummary(ctx context.Context, assetIDs []string) (map[string]domain.ReplicaHealthSummary, error)
+}
+
+// UploadSessionStore is an optional extension implemented by *repo.Store
+// for resumable chunked upload session persistence.
+type UploadSessionStore interface {
+	FindActiveUploadSession(ctx context.Context, expectedBlake3 string, totalSize int64, now time.Time) (*domain.UploadSession, error)
+	CreateUploadSession(ctx context.Context, in domain.UploadSession) (*domain.UploadSession, error)
+	GetUploadSession(ctx context.Context, sessionID string) (*domain.UploadSession, error)
+	AddUploadSessionChunk(ctx context.Context, sessionID string, partNumber int) (*domain.UploadSession, error)
+	UpdateUploadSessionChunks(ctx context.Context, sessionID string, uploadedChunks []int) (*domain.UploadSession, error)
+	UpdateUploadSessionStatus(ctx context.Context, sessionID, status string, assetID *string) (*domain.UploadSession, error)
+}
+
+var (
+	_ PrecheckReplicaStore = (*repo.Store)(nil)
+	_ UploadSessionStore   = (*repo.Store)(nil)
+)
+
 // Services bundles every domain service wired from Dependencies.
 type Services struct {
 	Auth       *AuthService

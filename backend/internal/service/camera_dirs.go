@@ -13,7 +13,8 @@ import (
 	"luminavault/backend/internal/repo"
 )
 
-var cameraDirPattern = regexp.MustCompile(`^[0-9]{3}[A-Z0-9]{4,6}$`)
+// A camera prefix has three digits. Preserve year-prefixed albums such as 2026Trip.
+var cameraDirPattern = regexp.MustCompile(`^[0-9]{3}[A-Z][A-Z0-9]{3,5}$`)
 
 var cameraShellDirs = map[string]struct{}{
 	"DCIM":     {},
