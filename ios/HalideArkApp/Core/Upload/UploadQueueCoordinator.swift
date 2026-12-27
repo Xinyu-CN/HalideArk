@@ -1,0 +1,389 @@
+#if os(iOS)
+import BackgroundTasks
+import Foundation
+import Network
+import os
+import Photos
+import SwiftData
+
+public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
+    private static let multipartLimit: Int64 = 16 * 1024 * 1024
+    private static let backgroundID = "com.halideark.app.backup"
+    private let api: any APIClientProtocol
+    public nonisolated let modelContainer: ModelContainer
+    public nonisolated let modelExecutor: any ModelExecutor
+    private let staging: URL
+    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private let logger = Logger(subsystem: "com.halideark.app", category: "Upload")
+    private var wifi: Bool?
+    private var worker: Task<Void, Never>?
+    private var listeners: [UUID: AsyncStream<[UploadTaskSnapshot]>.Continuation] = [:]
+
+    private var tasks: [PersistedUploadTask] = []
+    private var loaded = false
+
+    public init(api: any APIClientProtocol, modelContainer: ModelContainer? = nil) throws {
+        self.api = api
+        let container = try modelContainer ?? ModelContainer(for: PersistedUploadTask.self, SyncedAssetRecord.self)
+        self.modelContainer = container
+        self.modelExecutor = DefaultSerialModelExecutor(modelContext: ModelContext(container))
+        let directory = URL.applicationSupportDirectory.appending(path: "HalideArkUploads", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        self.staging = directory
+    }
+
+    deinit {
+        monitor.cancel()
+        worker?.cancel()
+        for listener in listeners.values { listener.finish() }
+    }
+
+    private func openQueue() -> Bool {
+        if loaded { return true }
+        do {
+            tasks = try modelContext.fetch(FetchDescriptor<PersistedUploadTask>(sortBy: [SortDescriptor(\.createdAt)]))
+            for task in tasks where task.state.isActive { task.state = .queued }
+            try modelContext.save()
+            loaded = true
+            monitor.pathUpdateHandler = { [weak self] path in
+                let connected = path.status == .satisfied
+                Task { await self?.updateNetwork(connected) }
+            }
+            monitor.start(queue: DispatchQueue(label: "com.halideark.app.wifi"))
+            return true
+        } catch {
+            logger.error("Cannot load the upload queue. \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func loadQueue() -> [UploadTaskSnapshot] {
+        guard openQueue() else { return [] }
+        startIfReady()
+        return tasks.map(\.snapshot)
+    }
+
+    public func updatesStream() -> AsyncStream<[UploadTaskSnapshot]> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<[UploadTaskSnapshot]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        continuation.onTermination = { [weak self] _ in Task { await self?.removeListener(id) } }
+        listeners[id] = continuation
+        continuation.yield(loadQueue())
+        return stream
+    }
+
+    private func removeListener(_ id: UUID) { listeners[id] = nil }
+
+    @discardableResult
+    private func publish(save: Bool = true) -> Bool {
+        var saved = true
+        if save {
+            do { try modelContext.save() } catch {
+                saved = false
+                logger.error("Cannot save the upload queue. \(error.localizedDescription)")
+            }
+        }
+        if !listeners.isEmpty {
+            let snapshots = tasks.map(\.snapshot)
+            for listener in listeners.values { listener.yield(snapshots) }
+        }
+        return saved
+    }
+
+    public func enqueuePhotoIdentifiers(_ localIdentifiers: [String], options: UploadBatchOptions) {
+        guard openQueue() else { return }
+        insertPhotos(localIdentifiers, options: options)
+    }
+
+    @discardableResult
+    private func insertPhotos(_ identifiers: [String], options: UploadBatchOptions) -> Int {
+        var pending = Set(tasks.filter { !$0.state.isFinished }.compactMap(\.phAssetIdentifier))
+        var count = 0
+        for identifier in identifiers where !identifier.isEmpty && pending.insert(identifier).inserted {
+            let task = PersistedUploadTask(phAssetIdentifier: identifier, filename: "", options: options)
+            modelContext.insert(task)
+            tasks.append(task)
+            count += 1
+        }
+        if count > 0 {
+            publish()
+            startIfReady()
+        }
+        return count
+    }
+
+    public func enqueueLocalFile(url: URL, filename: String, options: UploadBatchOptions) async {
+        guard openQueue() else { return }
+        let name = filename.isEmpty ? url.lastPathComponent : filename
+        let id = UUID()
+        let destination = staging.appending(path: id.uuidString)
+        let task = PersistedUploadTask(id: id, phAssetIdentifier: nil, filename: name, options: options)
+        task.isVideo = HalideArkAPIClient.inferMimeType(forFilename: name).hasPrefix("video/")
+        do {
+            try await Self.stage(url, to: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            task.state = .failed
+            task.errorMessage = error.localizedDescription
+        }
+        modelContext.insert(task)
+        tasks.append(task)
+        publish()
+        startIfReady()
+    }
+
+    private static func stage(_ url: URL, to destination: URL) async throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        try FileManager.default.copyItem(at: url, to: destination)
+    }
+
+    public func scanAlbumIncremental(albumIdentifier: String, options: UploadBatchOptions) -> Int {
+        guard openQueue(),
+              let collection = PHAssetCollection.fetchAssetCollections(
+                withLocalIdentifiers: [albumIdentifier], options: nil
+              ).firstObject else { return 0 }
+        do {
+            let records = try modelContext.fetch(FetchDescriptor<SyncedAssetRecord>())
+            let dates = Dictionary(uniqueKeysWithValues: records.map { ($0.localIdentifier, $0.syncedAt) })
+            let assets = PHAsset.fetchAssets(in: collection, options: nil)
+            var identifiers: [String] = []
+            for index in 0..<assets.count {
+                let asset = assets.object(at: index)
+                guard asset.mediaType == .image || asset.mediaType == .video else { continue }
+                if let date = dates[asset.localIdentifier], (asset.modificationDate ?? .distantPast) <= date { continue }
+                identifiers.append(asset.localIdentifier)
+            }
+            return insertPhotos(identifiers, options: options)
+        } catch {
+            logger.error("Cannot load synced assets. \(error.localizedDescription)")
+            return 0
+        }
+    }
+
+    public func retryFailed() {
+        guard openQueue() else { return }
+        for task in tasks where task.state == .failed {
+            task.state = .queued
+            task.errorMessage = nil
+            task.uploadedBytes = 0
+        }
+        publish()
+        startIfReady()
+    }
+
+    public func clearCompleted() {
+        guard openQueue() else { return }
+        let finished = tasks.filter { $0.state.isFinished }
+        tasks.removeAll { $0.state.isFinished }
+        for task in finished { modelContext.delete(task) }
+        publish()
+    }
+
+    private func updateNetwork(_ connected: Bool) {
+        wifi = connected
+        if !connected {
+            worker?.cancel()
+        } else if let worker, worker.isCancelled {
+            Task {
+                await worker.value
+                startIfReady()
+            }
+        } else {
+            startIfReady()
+        }
+    }
+
+    private func startIfReady() {
+        guard wifi == true, worker == nil, tasks.contains(where: { $0.state == .queued }) else { return }
+        worker = Task { await drain() }
+    }
+
+    private func drain() async {
+        while !Task.isCancelled && wifi == true {
+            let batch = Array(tasks.lazy.filter { $0.state == .queued }.prefix(8).map(\.id))
+            if batch.isEmpty { break }
+            await process(batch)
+        }
+        worker = nil
+    }
+
+    private struct Prepared: Sendable {
+        let id: UUID
+        let url: URL
+        let photo: PhotoKitExtractor.ResourceFiles?
+        let item: PrecheckItemInput
+        let size: Int64
+    }
+
+    private func prepare(_ task: PersistedUploadTask) async throws -> Prepared {
+        task.state = .hashing
+        task.uploadedBytes = 0
+        publish()
+        var photo: PhotoKitExtractor.ResourceFiles?
+        do {
+            if let identifier = task.phAssetIdentifier {
+                let result = try await PhotoKitExtractor().extract(localIdentifier: identifier)
+                photo = result
+                task.filename = result.filename
+                task.isLivePhoto = result.motionFileURL != nil
+                task.isVideo = result.isVideo
+            }
+            let url = photo?.fileURL ?? staging.appending(path: task.id.uuidString)
+            let hash = try await Self.hash(url)
+            var total = hash.size
+            if let motion = photo?.motionFileURL {
+                total += Int64(try motion.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+            }
+            task.totalBytes = total
+            task.state = .prechecking
+            let item = PrecheckItemInput(blake3: hash.hex, filename: task.filename, relPath: task.relPath, size: hash.size)
+            publish()
+            return Prepared(id: task.id, url: url, photo: photo, item: item, size: hash.size)
+        } catch {
+            photo?.removeTemporaryFiles()
+            throw error
+        }
+    }
+
+    private static func hash(_ file: URL) async throws -> (hex: String, size: Int64) {
+        try BLAKE3.hashFile(at: file)
+    }
+
+    private func process(_ batch: [UUID]) async {
+        var files: [Prepared] = []
+        defer { for file in files { file.photo?.removeTemporaryFiles() } }
+        // Bound the number of iCloud originals staged at once. Stop staging after a large file.
+        for id in batch {
+            if Task.isCancelled { break }
+            guard let task = tasks.first(where: { $0.id == id }) else { continue }
+            do {
+                let file = try await prepare(task)
+                files.append(file)
+                if file.size >= Self.multipartLimit { break }
+            } catch { fail(task, error) }
+        }
+        guard !files.isEmpty else { return }
+        do {
+            try Task.checkCancellation()
+            let response = try await api.precheck(items: files.map(\.item))
+            for file in files {
+                try Task.checkCancellation()
+                guard let task = tasks.first(where: { $0.id == file.id }) else { continue }
+                do {
+                    guard let match = response.results.first(where: { $0.blake3 == file.item.blake3 }) else {
+                        throw HalideAPIError.decoding("Missing precheck result.")
+                    }
+                    if match.exists && (match.replicaComplete ?? true) {
+                        finish(task, file: file, state: .skippedDuplicate, remoteID: match.assetID)
+                    } else {
+                        task.state = .uploading
+                        publish()
+                        let asset = try await upload(file, snapshot: task.snapshot, options: task.options)
+                        finish(task, file: file, state: .completed, remoteID: asset.id)
+                    }
+                } catch { fail(task, error) }
+            }
+        } catch {
+            for task in tasks where task.state.isActive && batch.contains(task.id) { fail(task, error) }
+        }
+    }
+
+    private func fail(_ task: PersistedUploadTask, _ error: Error) {
+        task.state = Task.isCancelled ? .queued : .failed
+        task.errorMessage = Task.isCancelled ? nil : error.localizedDescription
+        publish()
+    }
+
+    private func finish(_ task: PersistedUploadTask, file: Prepared, state: UploadTaskState, remoteID: String?) {
+        task.state = state
+        task.uploadedBytes = task.totalBytes
+        if let identifier = task.phAssetIdentifier {
+            // The unique local identifier makes this an upsert after an edit in Photos.
+            modelContext.insert(SyncedAssetRecord(localIdentifier: identifier, blake3: file.item.blake3, remoteAssetID: remoteID))
+        }
+        if publish(), file.photo == nil { try? FileManager.default.removeItem(at: file.url) }
+    }
+
+    private func upload(_ file: Prepared, snapshot: UploadTaskSnapshot, options: UploadBatchOptions) async throws -> AssetItem {
+        let mime = HalideArkAPIClient.inferMimeType(forFilename: snapshot.filename)
+        if !snapshot.isLivePhoto && file.size >= Self.multipartLimit {
+            let request = UploadSessionInitRequest(
+                filename: snapshot.filename, relPath: snapshot.relPath, mimeType: mime,
+                blake3: file.item.blake3, totalSize: file.size, uploadSource: options.uploadSource,
+                flattenCameraDirs: options.flattenCameraDirs, policyID: options.policyID,
+                endpointIDs: options.manualEndpointIDs, tags: options.tags, isPublic: options.isPublic
+            )
+            return try await api.uploadResumable(fileURL: file.url, request: request) { bytes in
+                await self.progress(file.id, bytes)
+            }
+        }
+        return try await api.uploadMultipart(
+            fileURL: file.url, filename: snapshot.filename, mimeType: mime,
+            motionFileURL: file.photo?.motionFileURL, motionFilename: file.photo?.motionFilename,
+            relPath: snapshot.relPath, options: options, liveContentID: file.photo?.liveContentID
+        ) { [weak self] sent, expected in
+            guard expected > 0 else { return }
+            let bytes = Int64(Double(snapshot.totalBytes) * min(1, Double(sent) / Double(expected)))
+            Task { await self?.progress(file.id, bytes) }
+        }
+    }
+
+    private func progress(_ id: UUID, _ bytes: Int64) {
+        guard let task = tasks.first(where: { $0.id == id }), task.state == .uploading,
+              bytes > task.uploadedBytes else { return }
+        task.uploadedBytes = bytes
+        publish(save: false)
+    }
+
+    // MARK: - Background processing
+
+    public nonisolated func registerBackgroundTask() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backgroundID, using: .main) { [weak self] task in
+            guard let self, let processing = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            self.scheduleBackgroundBackup()
+            // BGProcessingTask is non-Sendable. Serialize expiration setup and completion.
+            let handle = OSAllocatedUnfairLock(uncheckedState: processing)
+            handle.withLock { background in
+                let operation = Task {
+                    let success = await self.runBackgroundBackup()
+                    handle.withLock { $0.setTaskCompleted(success: success) }
+                }
+                background.expirationHandler = { operation.cancel() }
+            }
+        }
+    }
+
+    public nonisolated func scheduleBackgroundBackup() {
+        let request = BGProcessingTaskRequest(identifier: Self.backgroundID)
+        request.requiresNetworkConnectivity = true
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        do { try BGTaskScheduler.shared.submit(request) } catch {
+            logger.error("Cannot schedule the backup. \(error.localizedDescription)")
+        }
+    }
+
+    private func runBackgroundBackup() async -> Bool {
+        guard openQueue() else { return false }
+        while wifi == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        guard wifi == true, !Task.isCancelled else { return false }
+        startIfReady()
+        if let worker {
+            await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        }
+        return !Task.isCancelled && tasks.allSatisfy { $0.state.isFinished }
+    }
+}
+
+private extension UploadTaskState {
+    var isActive: Bool { self == .hashing || self == .prechecking || self == .uploading }
+    var isFinished: Bool { self == .completed || self == .skippedDuplicate }
+}
+#endif
