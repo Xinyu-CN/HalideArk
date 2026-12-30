@@ -35,6 +35,9 @@ type Config struct {
 	ReplicationConcurrency  int
 	ReplicationQueueSize    int
 	TrustProxyHeaders       bool
+	TrustedProxies          []string
+	MaxUploadBytes          int64
+	MaxSessionTotalBytes    int64
 	ShareUnlockTTL          time.Duration
 	LoginRateLimit          int
 	LoginRateWindow         time.Duration
@@ -54,6 +57,8 @@ const (
 	DefaultShareLRUMaxBytes = int64(2147483648)
 	DefaultSchemaSQLPath    = "../contracts/schema.sql"
 	DefaultUploadTmpDir     = "./data/tmp"
+	DefaultMaxUploadBytes   = int64(512 << 20)
+	DefaultMaxSessionBytes  = int64(32 << 30)
 )
 
 // Load reads configuration from the process environment.
@@ -127,6 +132,8 @@ func LoadFrom(get func(string) string) (*Config, error) {
 		ReplicationConcurrency:  int(integer("REPLICATION_CONCURRENCY", 4)),
 		ReplicationQueueSize:    int(integer("REPLICATION_QUEUE_SIZE", 1024)),
 		TrustProxyHeaders:       boolean("TRUST_PROXY_HEADERS", false),
+		MaxUploadBytes:          integer("MAX_UPLOAD_BYTES", DefaultMaxUploadBytes),
+		MaxSessionTotalBytes:    integer("MAX_SESSION_TOTAL_BYTES", DefaultMaxSessionBytes),
 		ShareUnlockTTL:          dur("SHARE_UNLOCK_TTL", 12*time.Hour),
 		LoginRateLimit:          int(integer("LOGIN_RATE_LIMIT", 10)),
 		LoginRateWindow:         dur("LOGIN_RATE_WINDOW", 10*time.Minute),
@@ -137,6 +144,11 @@ func LoadFrom(get func(string) string) (*Config, error) {
 	for _, origin := range strings.Split(get("PUBLIC_CORS_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {
 			cfg.PublicCORSOrigins = append(cfg.PublicCORSOrigins, origin)
+		}
+	}
+	for _, proxy := range strings.Split(get("TRUSTED_PROXIES"), ",") {
+		if proxy = strings.TrimSpace(proxy); proxy != "" {
+			cfg.TrustedProxies = append(cfg.TrustedProxies, proxy)
 		}
 	}
 	if len(errs) > 0 {

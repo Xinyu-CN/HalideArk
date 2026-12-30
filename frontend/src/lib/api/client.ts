@@ -40,10 +40,15 @@ import type {
   Tag,
   UploadBatchRequest,
   UploadBatchResponse,
+  UploadPartResponse,
+  UploadSessionInitRequest,
+  UploadSessionResponse,
+  SignedMediaURLResponse,
   WatermarkTraceResponse,
 } from "./types";
 
 export const API_BASE = "/api/v1";
+export const AUTH_UNAUTHORIZED_EVENT = "halideark:unauthorized";
 
 export class ApiError extends Error {
   status: number;
@@ -70,22 +75,97 @@ function buildQuery(query?: Query): string {
 }
 
 let refreshInFlight: Promise<boolean> | null = null;
+let lastRefreshSucceededAt = 0;
+const AUTH_CHANNEL_NAME = "halideark_auth_sync";
 
-async function attemptRefresh(): Promise<boolean> {
-  if (!refreshInFlight) {
-    refreshInFlight = fetch(`${API_BASE}/auth/refresh`, {
+function notifyAuthBroadcast(type: "refreshed" | "unauthorized", at = Date.now()): void {
+  if (typeof window === "undefined") return;
+  if (type === "unauthorized") {
+    window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT));
+  }
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const ch = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      ch.postMessage({ type, at });
+      ch.close();
+    } catch {
+      // ignore BroadcastChannel failures in restricted contexts
+    }
+  }
+}
+
+if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
+  try {
+    const listener = new BroadcastChannel(AUTH_CHANNEL_NAME);
+    listener.onmessage = (ev: MessageEvent<{ type?: string; at?: number }>) => {
+      if (ev.data?.type === "refreshed" && typeof ev.data.at === "number") {
+        lastRefreshSucceededAt = Math.max(lastRefreshSucceededAt, ev.data.at);
+      } else if (ev.data?.type === "unauthorized") {
+        window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT));
+      }
+    };
+  } catch {
+    // ignore
+  }
+}
+
+async function runSingleRefresh(triggerStartedAt: number): Promise<boolean> {
+  // If another tab or concurrent caller already refreshed after our request started, reuse new cookies.
+  if (lastRefreshSucceededAt > triggerStartedAt || Date.now() - lastRefreshSucceededAt < 2500) {
+    return true;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: "{}",
-    })
-      .then((res) => res.ok)
-      .catch(() => false)
-      .finally(() => {
-        refreshInFlight = null;
-      });
+    });
+    if (res.ok) {
+      lastRefreshSucceededAt = Date.now();
+      notifyAuthBroadcast("refreshed", lastRefreshSucceededAt);
+      return true;
+    }
+    if (res.status === 401 || res.status === 403) {
+      // Double-check if a sibling tab rotated the cookie milliseconds before us.
+      const check = await fetch(`${API_BASE}/auth/me`, { credentials: "include" }).catch(() => null);
+      if (check && check.ok) {
+        lastRefreshSucceededAt = Date.now();
+        return true;
+      }
+      notifyAuthBroadcast("unauthorized");
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function attemptRefresh(triggerStartedAt = 0): Promise<boolean> {
+  if (lastRefreshSucceededAt > triggerStartedAt && triggerStartedAt > 0) {
+    return true;
+  }
+  if (!refreshInFlight) {
+    const executeLocked = async (): Promise<boolean> => {
+      if (typeof navigator !== "undefined" && navigator.locks?.request) {
+        return navigator.locks.request("halideark_token_refresh", () =>
+          runSingleRefresh(triggerStartedAt),
+        );
+      }
+      return runSingleRefresh(triggerStartedAt);
+    };
+    refreshInFlight = executeLocked().finally(() => {
+      refreshInFlight = null;
+    });
   }
   return refreshInFlight;
+}
+
+export async function ensureFreshSession(minAgeMs = 0): Promise<boolean> {
+  if (minAgeMs > 0 && Date.now() - lastRefreshSucceededAt < minAgeMs) {
+    return true;
+  }
+  return attemptRefresh(Date.now());
 }
 
 async function toError(res: Response): Promise<ApiError> {
@@ -107,6 +187,7 @@ interface RequestOptions {
   json?: unknown;
   form?: FormData;
   skipRefresh?: boolean;
+  signal?: AbortSignal;
 }
 
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
@@ -119,16 +200,18 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     body = opts.form;
   }
   const url = `${API_BASE}${path}${buildQuery(opts.query)}`;
+  const startedAt = Date.now();
   const send = () =>
     fetch(url, {
       method: opts.method ?? "GET",
       credentials: "include",
       headers,
       body,
+      signal: opts.signal,
     });
   let res = await send();
   if (res.status === 401 && !opts.skipRefresh && !path.startsWith("/auth/")) {
-    if (await attemptRefresh()) {
+    if (await attemptRefresh(startedAt)) {
       res = await send();
     }
   }
@@ -148,7 +231,23 @@ export interface UploadFileInput {
   policyId?: string;
   endpointIds?: string[];
   livePhotoPairKey?: string;
+  liveContentId?: string;
+  tags?: string[];
   isPublic?: boolean;
+  signal?: AbortSignal;
+}
+
+function parseXhrError(xhr: XMLHttpRequest): ApiError {
+  let code = "http_error";
+  let message = `HTTP ${xhr.status}`;
+  try {
+    const parsed = JSON.parse(xhr.responseText) as { error?: string; message?: string };
+    if (parsed.error) code = parsed.error;
+    if (parsed.message) message = parsed.message;
+  } catch {
+    // ignore
+  }
+  return new ApiError(xhr.status, code, message);
 }
 
 function xhrUpload(
@@ -156,6 +255,10 @@ function xhrUpload(
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Asset> {
   return new Promise<Asset>((resolve, reject) => {
+    if (input.signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
     const form = new FormData();
     form.append("file", input.file, input.file.name);
     if (input.motionFile) form.append("motion_file", input.motionFile, input.motionFile.name);
@@ -168,16 +271,29 @@ function xhrUpload(
     if (input.endpointIds && input.endpointIds.length > 0)
       form.append("endpoint_ids", input.endpointIds.join(","));
     if (input.livePhotoPairKey) form.append("live_photo_pair_key", input.livePhotoPairKey);
+    if (input.liveContentId) form.append("live_content_id", input.liveContentId);
+    if (input.tags && input.tags.length > 0) form.append("tags", input.tags.join(","));
     if (input.isPublic !== undefined) form.append("is_public", String(input.isPublic));
 
     const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+
     xhr.open("POST", `${API_BASE}/assets/upload`);
     xhr.withCredentials = true;
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(event.loaded, event.total);
     };
-    xhr.onerror = () => reject(new ApiError(0, "network_error", "Network request failed."));
+    xhr.onabort = () => {
+      input.signal?.removeEventListener("abort", onAbort);
+      reject(new DOMException("Upload aborted", "AbortError"));
+    };
+    xhr.onerror = () => {
+      input.signal?.removeEventListener("abort", onAbort);
+      reject(new ApiError(0, "network_error", "Network request failed."));
+    };
     xhr.onload = () => {
+      input.signal?.removeEventListener("abort", onAbort);
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           resolve(JSON.parse(xhr.responseText) as Asset);
@@ -186,16 +302,7 @@ function xhrUpload(
         }
         return;
       }
-      let code = "http_error";
-      let message = `HTTP ${xhr.status}`;
-      try {
-        const parsed = JSON.parse(xhr.responseText) as { error?: string; message?: string };
-        if (parsed.error) code = parsed.error;
-        if (parsed.message) message = parsed.message;
-      } catch {
-        // ignore
-      }
-      reject(new ApiError(xhr.status, code, message));
+      reject(parseXhrError(xhr));
     };
     xhr.send(form);
   });
@@ -205,11 +312,76 @@ async function uploadAsset(
   input: UploadFileInput,
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Asset> {
+  const startedAt = Date.now();
   try {
     return await xhrUpload(input, onProgress);
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401 && (await attemptRefresh())) {
+    if (err instanceof ApiError && err.status === 401 && (await attemptRefresh(startedAt))) {
       return xhrUpload(input, onProgress);
+    }
+    throw err;
+  }
+}
+
+function xhrPutChunk(
+  sessionId: string,
+  partNumber: number,
+  chunk: Blob,
+  onProgress?: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<UploadPartResponse> {
+  return new Promise<UploadPartResponse>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload aborted", "AbortError"));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    xhr.open("PUT", `${API_BASE}/assets/upload-sessions/${encodeURIComponent(sessionId)}/parts/${partNumber}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) onProgress(event.loaded, event.total);
+    };
+    xhr.onabort = () => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new DOMException("Upload aborted", "AbortError"));
+    };
+    xhr.onerror = () => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new ApiError(0, "network_error", "Chunk upload failed."));
+    };
+    xhr.onload = () => {
+      signal?.removeEventListener("abort", onAbort);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as UploadPartResponse);
+        } catch {
+          reject(new ApiError(xhr.status, "invalid_response", "Invalid chunk upload JSON."));
+        }
+        return;
+      }
+      reject(parseXhrError(xhr));
+    };
+    xhr.send(chunk);
+  });
+}
+
+async function uploadSessionPart(
+  sessionId: string,
+  partNumber: number,
+  chunk: Blob,
+  onProgress?: (loaded: number, total: number) => void,
+  signal?: AbortSignal,
+): Promise<UploadPartResponse> {
+  const startedAt = Date.now();
+  try {
+    return await xhrPutChunk(sessionId, partNumber, chunk, onProgress, signal);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401 && (await attemptRefresh(startedAt))) {
+      return xhrPutChunk(sessionId, partNumber, chunk, onProgress, signal);
     }
     throw err;
   }
@@ -280,17 +452,33 @@ export const api = {
   deleteTag: (id: string) => request<void>(`/tags/${id}`, { method: "DELETE" }),
 
   // Assets
-  precheckAssets: (body: PrecheckRequest) =>
-    request<PrecheckResponse>("/assets/precheck", { method: "POST", json: body }),
-  createUploadBatch: (body?: UploadBatchRequest) =>
-    request<UploadBatchResponse>("/assets/upload-batches", { method: "POST", json: body ?? {} }),
-  finalizeUploadBatch: (batchId: string) =>
+  precheckAssets: (body: PrecheckRequest, signal?: AbortSignal) =>
+    request<PrecheckResponse>("/assets/precheck", { method: "POST", json: body, signal }),
+  createUploadBatch: (body?: UploadBatchRequest, signal?: AbortSignal) =>
+    request<UploadBatchResponse>("/assets/upload-batches", { method: "POST", json: body ?? {}, signal }),
+  finalizeUploadBatch: (batchId: string, signal?: AbortSignal) =>
     request<UploadBatchResponse>(`/assets/upload-batches/${batchId}/finalize`, {
       method: "POST",
+      signal,
     }),
   uploadAsset,
-  listAssets: (params?: AssetListParams) =>
-    request<Paginated<Asset>>("/assets", { query: params as Query | undefined }),
+  initUploadSession: (body: UploadSessionInitRequest, signal?: AbortSignal) =>
+    request<UploadSessionResponse>("/assets/upload-sessions", { method: "POST", json: body, signal }),
+  getUploadSession: (sessionId: string, signal?: AbortSignal) =>
+    request<UploadSessionResponse>(`/assets/upload-sessions/${encodeURIComponent(sessionId)}`, { signal }),
+  uploadSessionPart,
+  completeUploadSession: (sessionId: string, signal?: AbortSignal) =>
+    request<Asset>(`/assets/upload-sessions/${encodeURIComponent(sessionId)}/complete`, {
+      method: "POST",
+      signal,
+    }),
+  mintSignedMediaURL: (
+    assetId: string,
+    query?: { component?: ComponentType; variant?: MediaVariant; download?: boolean; ttl?: number },
+    signal?: AbortSignal,
+  ) => request<SignedMediaURLResponse>(`/assets/${encodeURIComponent(assetId)}/signed-url`, { query, signal }),
+  listAssets: (params?: AssetListParams, signal?: AbortSignal) =>
+    request<Paginated<Asset>>("/assets", { query: params as Query | undefined, signal }),
   batchTagAssets: (body: BatchTagsRequest) =>
     request<{ affected_assets: number }>("/assets/batch-tags", { method: "POST", json: body }),
   batchUpdateAssets: (body: BatchUpdateRequest) =>

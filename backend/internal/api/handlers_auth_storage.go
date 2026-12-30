@@ -122,10 +122,10 @@ type endpointInput struct {
 	Name           string              `json:"name"`
 	DriverType     domain.EndpointType `json:"driver_type"`
 	Config         map[string]any      `json:"config"`
-	IsPublicEdge   bool                `json:"is_public_edge"`
-	IsDefaultWrite bool                `json:"is_default_write"`
+	IsPublicEdge   *bool               `json:"is_public_edge"`
+	IsDefaultWrite *bool               `json:"is_default_write"`
 	IsEnabled      *bool               `json:"is_enabled"`
-	ReadPriority   int                 `json:"read_priority"`
+	ReadPriority   *int                `json:"read_priority"`
 }
 
 func (s *server) handleListEndpoints(w http.ResponseWriter, r *http.Request) {
@@ -147,14 +147,26 @@ func (s *server) handleCreateEndpoint(w http.ResponseWriter, r *http.Request) {
 	if req.IsEnabled != nil {
 		enabled = *req.IsEnabled
 	}
+	isPublicEdge := false
+	if req.IsPublicEdge != nil {
+		isPublicEdge = *req.IsPublicEdge
+	}
+	isDefaultWrite := false
+	if req.IsDefaultWrite != nil {
+		isDefaultWrite = *req.IsDefaultWrite
+	}
+	priority := 100
+	if req.ReadPriority != nil {
+		priority = *req.ReadPriority
+	}
 	ep, err := s.svc.Storage.CreateEndpoint(r.Context(), domain.StorageEndpoint{
 		Name:           req.Name,
 		DriverType:     req.DriverType,
 		Config:         req.Config,
-		IsPublicEdge:   req.IsPublicEdge,
-		IsDefaultWrite: req.IsDefaultWrite,
+		IsPublicEdge:   isPublicEdge,
+		IsDefaultWrite: isDefaultWrite,
 		IsEnabled:      enabled,
-		ReadPriority:   req.ReadPriority,
+		ReadPriority:   priority,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -169,18 +181,14 @@ func (s *server) handleUpdateEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	enabled := true
-	if req.IsEnabled != nil {
-		enabled = *req.IsEnabled
-	}
-	ep, err := s.svc.Storage.UpdateEndpoint(r.Context(), domain.StorageEndpoint{
+	ep, err := s.svc.Storage.PatchEndpoint(r.Context(), service.EndpointPatchInput{
 		ID:             chi.URLParam(r, "endpointId"),
 		Name:           req.Name,
 		DriverType:     req.DriverType,
 		Config:         req.Config,
 		IsPublicEdge:   req.IsPublicEdge,
 		IsDefaultWrite: req.IsDefaultWrite,
-		IsEnabled:      enabled,
+		IsEnabled:      req.IsEnabled,
 		ReadPriority:   req.ReadPriority,
 	})
 	if err != nil {

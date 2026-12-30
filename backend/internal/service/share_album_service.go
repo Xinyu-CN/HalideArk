@@ -305,19 +305,56 @@ func (s *ShareAlbumService) ValidatePublicShare(ctx context.Context, token, unlo
 	return sh, unlocked, nil
 }
 
+type atomicShareViewStore interface {
+	ConsumeShareView(ctx context.Context, shareID string) (bool, error)
+}
+
+func (s *ShareAlbumService) consumeShareView(ctx context.Context, sh *domain.ShareLink) error {
+	if atomicStore, ok := s.store.(atomicShareViewStore); ok {
+		allowed, err := atomicStore.ConsumeShareView(ctx, sh.ID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return domain.ErrShareExpired
+		}
+		return nil
+	}
+	if sh.MaxViews != nil && sh.ViewCount >= *sh.MaxViews {
+		return domain.ErrShareExpired
+	}
+	return s.store.IncrementShareViewCount(ctx, sh.ID)
+}
+
+func shareViewInfoDedupKey(shareID, unlockToken, ip string) string {
+	actor := strings.TrimSpace(unlockToken)
+	if actor == "" {
+		actor = strings.TrimSpace(ip)
+	}
+	return "share-info-viewed:" + shareID + ":" + actor
+}
+
 // GetPublicShareInfo returns metadata, unlock status, and subfolder summaries for a public share link.
 func (s *ShareAlbumService) GetPublicShareInfo(ctx context.Context, token, unlockToken, ip, ua string) (*PublicShareInfo, error) {
 	sh, unlocked, err := s.ValidatePublicShare(ctx, token, unlockToken)
 	if err != nil {
 		return nil, err
 	}
-	_ = s.store.IncrementShareViewCount(ctx, sh.ID)
-	_ = s.store.AppendShareAccessLog(ctx, domain.ShareAccessLog{
-		ShareID:   sh.ID,
-		Action:    "VIEW",
-		IPAddress: ip,
-		UserAgent: ua,
-	})
+	// Do not allow unauthenticated link-preview bots to exhaust max_views on password-protected shares.
+	if unlocked {
+		if err := s.consumeShareView(ctx, sh); err != nil {
+			return nil, err
+		}
+		if s.shareCache != nil {
+			s.shareCache.Set(shareViewInfoDedupKey(sh.ID, unlockToken, ip), sh.ID, 15*time.Second)
+		}
+		_ = s.store.AppendShareAccessLog(ctx, domain.ShareAccessLog{
+			ShareID:   sh.ID,
+			Action:    "VIEW",
+			IPAddress: ip,
+			UserAgent: ua,
+		})
+	}
 	info := &PublicShareInfo{
 		Token:                  sh.Token,
 		Title:                  sh.Title,
@@ -343,8 +380,12 @@ func (s *ShareAlbumService) GetPublicShareInfo(ctx context.Context, token, unloc
 
 // UnlockPublicShare validates the share password with rate limiting and creates a session token.
 func (s *ShareAlbumService) UnlockPublicShare(ctx context.Context, token, password, ip, ua string) (string, time.Duration, error) {
-	if s.shareLimiter != nil && !s.shareLimiter.Allow(ip) {
-		return "", 0, domain.ErrRateLimited
+	ipKey := ip + ":" + token
+	targetKey := "share-target:" + token
+	if s.shareLimiter != nil {
+		if !s.shareLimiter.Allow(ipKey) || !s.shareLimiter.Allow(targetKey) {
+			return "", 0, domain.ErrRateLimited
+		}
 	}
 	sh, _, err := s.ValidatePublicShare(ctx, token, "")
 	if err != nil {
@@ -357,7 +398,8 @@ func (s *ShareAlbumService) UnlockPublicShare(ctx context.Context, token, passwo
 		return "", 0, domain.ErrUnauthorized
 	}
 	if s.shareLimiter != nil {
-		s.shareLimiter.Reset(ip)
+		s.shareLimiter.Reset(ipKey)
+		s.shareLimiter.Reset(targetKey)
 	}
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
@@ -381,13 +423,29 @@ func (s *ShareAlbumService) UnlockPublicShare(ctx context.Context, token, passwo
 }
 
 // ListPublicShareAssets returns safe projected assets and subfolder counts for an unlocked share.
-func (s *ShareAlbumService) ListPublicShareAssets(ctx context.Context, token, unlockToken string, subfolder *string, mediaType *domain.MediaType, page, pageSize int) ([]domain.PublicAsset, int, []domain.SubfolderSummary, error) {
+func (s *ShareAlbumService) ListPublicShareAssets(ctx context.Context, token, unlockToken, ip string, subfolder *string, mediaType *domain.MediaType, page, pageSize int) ([]domain.PublicAsset, int, []domain.SubfolderSummary, error) {
 	sh, unlocked, err := s.ValidatePublicShare(ctx, token, unlockToken)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	if !unlocked {
 		return nil, 0, nil, domain.ErrPasswordNeeded
+	}
+	// Consume a view if the caller bypassed GetPublicShareInfo and called /assets directly.
+	dedupKey := shareViewInfoDedupKey(sh.ID, unlockToken, ip)
+	alreadyCounted := false
+	if s.shareCache != nil {
+		if _, ok := s.shareCache.Get(dedupKey); ok {
+			alreadyCounted = true
+		}
+	}
+	if !alreadyCounted && page <= 1 {
+		if err := s.consumeShareView(ctx, sh); err != nil {
+			return nil, 0, nil, err
+		}
+		if s.shareCache != nil {
+			s.shareCache.Set(dedupKey, sh.ID, 15*time.Second)
+		}
 	}
 	assets, total, subfolders, err := s.store.ListShareAssets(ctx, sh, subfolder, mediaType, page, pageSize)
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 type S3Driver struct {
 	client              *s3.Client
 	bucket, prefix, cdn string
+	cdnStripPrefix      bool
 }
 
 func newS3(config map[string]any) (domain.StorageDriver, error) {
@@ -53,7 +54,14 @@ func newS3(config map[string]any) (domain.StorageDriver, error) {
 	if cdn != "" && (!httpURL(cdn) || strings.Contains(cdn, "?")) {
 		return nil, errors.New("invalid S3 CDN URL")
 	}
-	return &S3Driver{client: s3.New(opts), bucket: bucket, prefix: prefix, cdn: cdn}, nil
+	cdnStripPrefix, _ := config["cdn_strip_prefix"].(bool)
+	return &S3Driver{
+		client:         s3.New(opts),
+		bucket:         bucket,
+		prefix:         prefix,
+		cdn:            cdn,
+		cdnStripPrefix: cdnStripPrefix,
+	}, nil
 }
 
 func (*S3Driver) Type() domain.EndpointType { return domain.EndpointS3 }
@@ -214,7 +222,11 @@ func (d *S3Driver) PublicURL(name string) (string, bool) {
 	if err != nil || d.cdn == "" {
 		return "", false
 	}
-	return d.cdn + "/" + escapedPath(name), true
+	rel := name
+	if !d.cdnStripPrefix {
+		rel = path.Join(d.prefix, name)
+	}
+	return d.cdn + "/" + escapedPath(rel), true
 }
 
 func (d *S3Driver) Ping(ctx context.Context) error {

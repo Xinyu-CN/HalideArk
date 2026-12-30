@@ -38,6 +38,7 @@ func (s *server) handleGetUploadSession(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) handlePutUploadSessionPart(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, (64<<20)+4096)
 	defer r.Body.Close()
 	partNumber, err := strconv.Atoi(chi.URLParam(r, "partNumber"))
 	if err != nil || partNumber < 0 {

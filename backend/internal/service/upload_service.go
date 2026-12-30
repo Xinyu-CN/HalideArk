@@ -60,13 +60,30 @@ type verifiedUpload struct {
 	size int64
 }
 
+// StagedUploadFile holds a streamed, BLAKE3-hashed upload payload stored inside UploadTmpDir.
+type StagedUploadFile struct {
+	Path string
+	Hash string
+	Size int64
+	MIME string
+}
+
+// Cleanup removes the temporary staged upload file if it still exists.
+func (f *StagedUploadFile) Cleanup() {
+	if f != nil && f.Path != "" {
+		_ = os.Remove(f.Path)
+	}
+}
+
 // UploadInput carries a streamed upload request.
 type UploadInput struct {
 	File              io.Reader
+	StagedFile        *StagedUploadFile
 	verified          *verifiedUpload
 	Filename          string
 	ContentType       string
 	MotionFile        io.Reader
+	StagedMotionFile  *StagedUploadFile
 	MotionFilename    string
 	MotionContentType string
 	RelPath           string
@@ -211,9 +228,27 @@ func (s *UploadService) CreateBatch(ctx context.Context, in CreateBatchInput) (*
 	})
 }
 
+// StageUploadPart streams a single multipart file section directly into UploadTmpDir while computing BLAKE3.
+func (s *UploadService) StageUploadPart(r io.Reader, filename, contentType string) (*StagedUploadFile, error) {
+	tmpDir := s.uploadTmpDir()
+	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create upload temp dir: %w", err)
+	}
+	p, h, sz, mimeType, err := streamToTempAndHash(r, tmpDir, filename, contentType)
+	if err != nil {
+		return nil, err
+	}
+	return &StagedUploadFile{
+		Path: p,
+		Hash: h,
+		Size: sz,
+		MIME: mimeType,
+	}, nil
+}
+
 // Upload ingests a photo, Live Photo pair, or standalone video with streaming BLAKE3 hashing.
 func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Asset, error) {
-	if (in.File == nil && in.verified == nil) || strings.TrimSpace(in.Filename) == "" {
+	if (in.File == nil && in.StagedFile == nil && in.verified == nil) || strings.TrimSpace(in.Filename) == "" {
 		return nil, fmt.Errorf("%w: file is required", domain.ErrBadRequest)
 	}
 	tmpDir := s.uploadTmpDir()
@@ -224,10 +259,14 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 	var primaryPath, primaryHash, detectedMIME string
 	var primarySize int64
 	var err error
-	if file := in.verified; file != nil {
-		primaryPath, primaryHash, primarySize = file.path, file.hash, file.size
+	switch {
+	case in.verified != nil:
+		primaryPath, primaryHash, primarySize = in.verified.path, in.verified.hash, in.verified.size
 		detectedMIME = resolveMIMEType(in.Filename, in.ContentType, nil)
-	} else {
+	case in.StagedFile != nil:
+		primaryPath, primaryHash, primarySize, detectedMIME = in.StagedFile.Path, in.StagedFile.Hash, in.StagedFile.Size, in.StagedFile.MIME
+		defer in.StagedFile.Cleanup()
+	default:
 		primaryPath, primaryHash, primarySize, detectedMIME, err = streamToTempAndHash(in.File, tmpDir, in.Filename, in.ContentType)
 		if err != nil {
 			return nil, err
@@ -237,13 +276,18 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 
 	var motionPath, motionHash, motionMIME string
 	var motionSize int64
-	hasMotion := in.MotionFile != nil && strings.TrimSpace(in.MotionFilename) != ""
+	hasMotion := (in.StagedMotionFile != nil || in.MotionFile != nil) && strings.TrimSpace(in.MotionFilename) != ""
 	if hasMotion {
-		motionPath, motionHash, motionSize, motionMIME, err = streamToTempAndHash(in.MotionFile, tmpDir, in.MotionFilename, in.MotionContentType)
-		if err != nil {
-			return nil, err
+		if in.StagedMotionFile != nil {
+			motionPath, motionHash, motionSize, motionMIME = in.StagedMotionFile.Path, in.StagedMotionFile.Hash, in.StagedMotionFile.Size, in.StagedMotionFile.MIME
+			defer in.StagedMotionFile.Cleanup()
+		} else {
+			motionPath, motionHash, motionSize, motionMIME, err = streamToTempAndHash(in.MotionFile, tmpDir, in.MotionFilename, in.MotionContentType)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = os.Remove(motionPath) }()
 		}
-		defer func() { _ = os.Remove(motionPath) }()
 	}
 
 	// Return existing asset cleanly if content hash already exists.

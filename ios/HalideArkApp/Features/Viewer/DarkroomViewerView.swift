@@ -720,13 +720,16 @@ private struct ZoomableDarkroomPhotoView: View {
         defer { isLoadingVariant = false }
 
         do {
-            let data = try await dependencies.api.fetchImageData(
+            let maxEdge = variant == .original ? 4096 : 2048
+            let fileURL = try await dependencies.api.downloadImageToTempFile(
                 assetID: item.id,
                 variant: variant,
                 isPublic: item.isPublic
             )
+            defer { try? FileManager.default.removeItem(at: fileURL) }
             guard !Task.isCancelled else { return }
-            if let image = PlatformImage(data: data) {
+            if let image = await DownsampledImageDecoder.decode(fileURL: fileURL, maxPixelSize: maxEdge) {
+                guard !Task.isCancelled else { return }
                 displayedImage = image
             } else {
                 loadError = "图像解码失败。"

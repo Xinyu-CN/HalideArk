@@ -11,7 +11,10 @@ import (
 	"luminavault/backend/internal/domain"
 )
 
-const secretMask = "********"
+const (
+	secretMask        = "********"
+	UnsetReadPriority = -1 << 30
+)
 
 var secretConfigKeys = map[string]struct{}{
 	"secret_key":        {},
@@ -20,6 +23,36 @@ var secretConfigKeys = map[string]struct{}{
 	"password":          {},
 	"token":             {},
 	"api_token":         {},
+	"session_token":     {},
+	"bearer_token":      {},
+}
+
+func isSecretConfigKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	if _, ok := secretConfigKeys[lower]; ok {
+		return true
+	}
+	return strings.HasSuffix(lower, "_secret") ||
+		strings.HasSuffix(lower, "_password") ||
+		strings.HasSuffix(lower, "_token")
+}
+
+func maskEndpointSecrets(ep domain.StorageEndpoint) domain.StorageEndpoint {
+	if len(ep.Config) == 0 {
+		return ep
+	}
+	cloned := make(map[string]any, len(ep.Config))
+	for k, v := range ep.Config {
+		if isSecretConfigKey(k) {
+			if s, ok := v.(string); ok && s != "" {
+				cloned[k] = secretMask
+				continue
+			}
+		}
+		cloned[k] = v
+	}
+	ep.Config = cloned
+	return ep
 }
 
 // StorageTestResult matches the OpenAPI connectivity check response.
@@ -55,9 +88,16 @@ func NewStorageService(store Store, build domain.DriverBuilder, scrubber domain.
 	return &StorageService{store: store, build: build, scrubber: scrubber}
 }
 
-// ListEndpoints returns all storage endpoints.
+// ListEndpoints returns all storage endpoints with secret configuration fields masked.
 func (s *StorageService) ListEndpoints(ctx context.Context) ([]domain.StorageEndpoint, error) {
-	return s.store.ListEndpoints(ctx)
+	list, err := s.store.ListEndpoints(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i] = maskEndpointSecrets(list[i])
+	}
+	return list, nil
 }
 
 // CreateEndpoint validates and creates a storage endpoint.
@@ -72,7 +112,55 @@ func (s *StorageService) CreateEndpoint(ctx context.Context, in domain.StorageEn
 	if in.Config == nil {
 		in.Config = map[string]any{}
 	}
-	return s.store.CreateEndpoint(ctx, in)
+	created, err := s.store.CreateEndpoint(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	masked := maskEndpointSecrets(*created)
+	return &masked, nil
+}
+
+// EndpointPatchInput carries partial updates for PATCH /storage/endpoints/{endpointId}.
+type EndpointPatchInput struct {
+	ID             string
+	Name           string
+	DriverType     domain.EndpointType
+	Config         map[string]any
+	IsPublicEdge   *bool
+	IsDefaultWrite *bool
+	IsEnabled      *bool
+	ReadPriority   *int
+}
+
+// PatchEndpoint applies partial updates to a storage endpoint, preserving omitted fields and masked secrets.
+func (s *StorageService) PatchEndpoint(ctx context.Context, in EndpointPatchInput) (*domain.StorageEndpoint, error) {
+	existing, err := s.store.GetEndpoint(ctx, in.ID)
+	if err != nil {
+		return nil, err
+	}
+	target := domain.StorageEndpoint{
+		ID:             in.ID,
+		Name:           in.Name,
+		DriverType:     in.DriverType,
+		Config:         in.Config,
+		IsPublicEdge:   existing.IsPublicEdge,
+		IsDefaultWrite: existing.IsDefaultWrite,
+		IsEnabled:      existing.IsEnabled,
+		ReadPriority:   UnsetReadPriority,
+	}
+	if in.IsPublicEdge != nil {
+		target.IsPublicEdge = *in.IsPublicEdge
+	}
+	if in.IsDefaultWrite != nil {
+		target.IsDefaultWrite = *in.IsDefaultWrite
+	}
+	if in.IsEnabled != nil {
+		target.IsEnabled = *in.IsEnabled
+	}
+	if in.ReadPriority != nil {
+		target.ReadPriority = *in.ReadPriority
+	}
+	return s.UpdateEndpoint(ctx, target)
 }
 
 // UpdateEndpoint updates a storage endpoint, preserving existing secrets if masked or omitted.
@@ -96,18 +184,36 @@ func (s *StorageService) UpdateEndpoint(ctx context.Context, in domain.StorageEn
 		merged[k] = v
 	}
 	for k, v := range in.Config {
-		if _, isSecret := secretConfigKeys[strings.ToLower(k)]; isSecret {
+		if isSecretConfigKey(k) {
+			if v == nil {
+				continue
+			}
 			if str, ok := v.(string); ok && (str == "" || str == secretMask) {
 				continue
 			}
+			merged[k] = v
+			continue
+		}
+		if v == nil {
+			delete(merged, k)
+			continue
+		}
+		if str, ok := v.(string); ok && strings.TrimSpace(str) == "" {
+			delete(merged, k)
+			continue
 		}
 		merged[k] = v
 	}
 	in.Config = merged
-	if in.ReadPriority == 0 {
+	if in.ReadPriority == UnsetReadPriority {
 		in.ReadPriority = existing.ReadPriority
 	}
-	return s.store.UpdateEndpoint(ctx, in)
+	updated, err := s.store.UpdateEndpoint(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	masked := maskEndpointSecrets(*updated)
+	return &masked, nil
 }
 
 // DeleteEndpoint deletes a storage endpoint by ID.

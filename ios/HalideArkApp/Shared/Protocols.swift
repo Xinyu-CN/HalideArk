@@ -90,6 +90,7 @@ public protocol APIClientProtocol: Sendable {
     // Media & Signed AVPlayer Streams
     func fetchThumbnailData(assetID: String, isPublic: Bool) async throws -> Data
     func fetchImageData(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> Data
+    func downloadImageToTempFile(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> URL
     func fetchSignedStreamURL(assetID: String, component: ComponentType, variant: MediaVariant, download: Bool) async throws -> URL
     func resolveAbsoluteURL(pathOrURL: String) async -> URL?
 
@@ -133,6 +134,8 @@ public protocol UploadEngineProtocol: Sendable {
     func scanAlbumIncremental(albumIdentifier: String, options: UploadBatchOptions) async -> Int
     func retryFailed() async
     func clearCompleted() async
+    func setWiFiOnlyUpload(_ enabled: Bool) async
+    func isPausedForWiFiOnly() async -> Bool
     func registerBackgroundTask()
     func scheduleBackgroundBackup()
     func updatesStream() async -> AsyncStream<[UploadTaskSnapshot]>

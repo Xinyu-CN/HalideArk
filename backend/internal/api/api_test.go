@@ -479,3 +479,163 @@ func TestConcurrentRefreshKeepsWebSession(t *testing.T) {
 		t.Fatalf("sibling web session failed to refresh: %d", rec.Code)
 	}
 }
+
+func TestEndpointSecretMaskingMaxBytesAndShareMaxViews(t *testing.T) {
+	router, store, _, _ := newTestRouter(t)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"admin-secret"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d", rec.Code)
+	}
+	var loginResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &loginResp)
+	authz := "Bearer " + loginResp.AccessToken
+
+	// 1. Endpoint secret masking, read_priority=0, and non-secret key deletion.
+	createBody := `{"name":"R2 Edge","driver_type":"s3","is_public_edge":true,"is_enabled":true,"read_priority":10,"config":{"bucket":"edge","access_key_id":"AKIA","secret_access_key":"TOPSECRET-R2","public_cdn_url":"https://cdn.example.com"}}`
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/storage/endpoints", strings.NewReader(createBody))
+	req.Header.Set("Authorization", authz)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create endpoint failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "TOPSECRET-R2") {
+		t.Fatalf("create endpoint leaked secret_access_key: %s", rec.Body.String())
+	}
+	var created domain.StorageEndpoint
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if created.Config["secret_access_key"] != "********" {
+		t.Fatalf("expected masked secret_access_key, got %v", created.Config["secret_access_key"])
+	}
+
+	// Update with masked placeholder, read_priority=0, and clear public_cdn_url.
+	patchBody := `{"read_priority":0,"config":{"secret_access_key":"********","public_cdn_url":""}}`
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, "/api/v1/storage/endpoints/"+created.ID, strings.NewReader(patchBody))
+	req.Header.Set("Authorization", authz)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch endpoint failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "TOPSECRET-R2") {
+		t.Fatalf("patch endpoint leaked secret_access_key: %s", rec.Body.String())
+	}
+	var updated domain.StorageEndpoint
+	_ = json.Unmarshal(rec.Body.Bytes(), &updated)
+	if updated.ReadPriority != 0 || !updated.IsPublicEdge {
+		t.Fatalf("expected read_priority 0 and preserved is_public_edge=true, got priority=%d public_edge=%t", updated.ReadPriority, updated.IsPublicEdge)
+	}
+	if _, exists := updated.Config["public_cdn_url"]; exists {
+		t.Fatalf("expected empty public_cdn_url to be deleted, got %v", updated.Config["public_cdn_url"])
+	}
+	rawEP, err := store.GetEndpoint(t.Context(), created.ID)
+	if err != nil || rawEP.Config["secret_access_key"] != "TOPSECRET-R2" {
+		t.Fatalf("expected underlying store to preserve secret_access_key, got %+v err=%v", rawEP, err)
+	}
+
+	// GET /storage/endpoints must also mask secrets.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/storage/endpoints", nil)
+	req.Header.Set("Authorization", authz)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "TOPSECRET-R2") {
+		t.Fatalf("list endpoints leaked secret_access_key: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Oversized JSON request (> 4 MiB) returns 413.
+	hugeJSON := `{"path":"` + strings.Repeat("a", (4<<20)+1024) + `"}`
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/folders", strings.NewReader(hugeJSON))
+	req.Header.Set("Authorization", authz)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized JSON body, got %d", rec.Code)
+	}
+
+	// 3. Share max_views=1 is not exhausted by locked crawlers, and enforces limit on /assets.
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "ONCE.JPG")
+	_, _ = fw.Write([]byte("jpeg-bytes"))
+	_ = mw.Close()
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/assets/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", authz)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var asset domain.Asset
+	_ = json.Unmarshal(rec.Body.Bytes(), &asset)
+
+	shReq := fmt.Sprintf(`{"title":"One View","source_type":"ASSETS","asset_ids":[%q],"password":"pw","max_views":1}`, asset.ID)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/shares", strings.NewReader(shReq))
+	req.Header.Set("Authorization", authz)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create share failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var share domain.ShareLink
+	_ = json.Unmarshal(rec.Body.Bytes(), &share)
+
+	// Simulate 3 social link-preview crawler hits before password unlock.
+	for range 3 {
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/public/shares/"+share.Token, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("locked share info failed: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	// Two concurrent recipients unlock before either fetches /assets (view_count == 0).
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/public/shares/"+share.Token+"/unlock", strings.NewReader(`{"password":"pw"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first unlock failed: %d", rec.Code)
+	}
+	var unlock1 struct {
+		UnlockToken string `json:"unlock_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &unlock1)
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/public/shares/"+share.Token+"/unlock", strings.NewReader(`{"password":"pw"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second concurrent unlock failed: %d", rec.Code)
+	}
+	var unlock2 struct {
+		UnlockToken string `json:"unlock_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &unlock2)
+
+	// First recipient calls /assets directly (consumes 1st and only view).
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/public/shares/"+share.Token+"/assets", nil)
+	req.Header.Set(auth.ShareTokenHeader, unlock1.UnlockToken)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first unlocked /assets failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Second distinct visitor session calling /assets directly must hit 410 Gone.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/public/shares/"+share.Token+"/assets", nil)
+	req.Header.Set(auth.ShareTokenHeader, unlock2.UnlockToken)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone after max_views=1 exhausted, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Any subsequent unlock attempt must also return 410 Gone.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/public/shares/"+share.Token+"/unlock", strings.NewReader(`{"password":"pw"}`)))
+	if rec.Code != http.StatusGone {
+		t.Fatalf("expected 410 Gone on unlock after max_views exhausted, got %d", rec.Code)
+	}
+}

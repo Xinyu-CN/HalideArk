@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -27,7 +28,10 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
+	var maxBytesErr *http.MaxBytesError
 	switch {
+	case errors.As(err, &maxBytesErr):
+		writeJSON(w, http.StatusRequestEntityTooLarge, errorResponse{Error: "payload_too_large", Message: "Request payload exceeds the maximum allowed size."})
 	case errors.Is(err, domain.ErrBadRequest), errors.Is(err, domain.ErrPayloadInvalid):
 		writeJSON(w, http.StatusBadRequest, errorResponse{Error: "bad_request", Message: err.Error()})
 	case errors.Is(err, domain.ErrUnauthorized):
@@ -52,9 +56,22 @@ func writeError(w http.ResponseWriter, err error) {
 
 func decodeJSON(r *http.Request, dst any) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
+	limited := http.MaxBytesReader(nil, r.Body, 4<<20)
+	dec := json.NewDecoder(limited)
 	if err := dec.Decode(dst); err != nil {
-		return errors.Join(domain.ErrBadRequest, errors.New("invalid JSON request body"))
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return err
+		}
+		return fmt.Errorf("%w: invalid JSON request body", domain.ErrBadRequest)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return err
+		}
+		return fmt.Errorf("%w: unexpected trailing data in JSON body", domain.ErrBadRequest)
 	}
 	return nil
 }
@@ -64,36 +81,105 @@ func decodeOptionalJSON(r *http.Request, dst any) error {
 		return nil
 	}
 	defer r.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	limited := http.MaxBytesReader(nil, r.Body, 4<<20)
+	raw, err := io.ReadAll(limited)
 	if err != nil {
-		return errors.Join(domain.ErrBadRequest, errors.New("failed to read request body"))
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return err
+		}
+		return fmt.Errorf("%w: failed to read request body", domain.ErrBadRequest)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return errors.Join(domain.ErrBadRequest, errors.New("invalid JSON request body"))
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("%w: invalid JSON request body", domain.ErrBadRequest)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("%w: unexpected trailing data in JSON body", domain.ErrBadRequest)
 	}
 	return nil
 }
 
-func (s *server) clientIP(r *http.Request) string {
-	if s.cfg != nil && s.cfg.TrustProxyHeaders {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if idx := strings.IndexByte(xff, ','); idx > 0 {
-				return strings.TrimSpace(xff[:idx])
-			}
-			return xff
+var defaultTrustedProxyCIDRs = func() []*net.IPNet {
+	raw := []string{
+		"127.0.0.0/8",
+		"::1/128",
+		"10.0.0.0/8",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+		"fc00::/7",
+	}
+	nets := make([]*net.IPNet, 0, len(raw))
+	for _, c := range raw {
+		if _, n, err := net.ParseCIDR(c); err == nil {
+			nets = append(nets, n)
 		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+	}
+	return nets
+}()
+
+func isTrustedProxyIP(ipStr string, configured []string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	if len(configured) == 0 {
+		for _, n := range defaultTrustedProxyCIDRs {
+			if n.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, entry := range configured {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if _, n, err := net.ParseCIDR(entry); err == nil {
+			if n.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if target := net.ParseIP(entry); target != nil && target.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *server) clientIP(r *http.Request) string {
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(remoteHost); err == nil {
+		remoteHost = h
+	}
+	var trustedList []string
+	if s.cfg != nil {
+		trustedList = s.cfg.TrustedProxies
+	}
+	if s.cfg != nil && s.cfg.TrustProxyHeaders && isTrustedProxyIP(remoteHost, trustedList) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if net.ParseIP(candidate) == nil {
+					continue
+				}
+				if !isTrustedProxyIP(candidate, trustedList) || i == 0 {
+					return candidate
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" && net.ParseIP(xri) != nil {
 			return xri
 		}
 	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil {
-		return host
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return remoteHost
 }
 
 func queryInt(r *http.Request, key string, def int) int {

@@ -243,12 +243,68 @@ export interface PublicAsset {
   allow_download: boolean;
 }
 
+export interface PrecheckItemInput {
+  blake3: string;
+  filename?: string;
+  rel_path?: string;
+  size?: number;
+}
+
+export interface PrecheckItemResult {
+  blake3: string;
+  exists: boolean;
+  asset_id?: string | null;
+  healthy_replicas?: number;
+  total_replicas?: number;
+  endpoint_ids?: string[];
+  replica_complete?: boolean;
+}
+
 export interface PrecheckRequest {
-  items: { blake3: string; filename?: string; rel_path?: string }[];
+  items: PrecheckItemInput[];
 }
 
 export interface PrecheckResponse {
-  results: { blake3: string; exists: boolean; asset_id?: string | null }[];
+  results: PrecheckItemResult[];
+}
+
+export interface UploadSessionInitRequest {
+  filename: string;
+  rel_path?: string;
+  mime_type?: string;
+  blake3: string;
+  total_size: number;
+  chunk_size?: number;
+  upload_source?: string;
+  flatten_camera_dirs?: boolean;
+  policy_id?: string | null;
+  endpoint_ids?: string[];
+  tags?: string[];
+  batch_id?: string | null;
+  live_photo_pair_key?: string;
+  pair_asset_id?: string | null;
+  is_public?: boolean;
+}
+
+export interface UploadSessionResponse {
+  session_id: string;
+  status: string;
+  chunk_size: number;
+  total_chunks: number;
+  uploaded_chunks: number[];
+  expires_at: string;
+}
+
+export interface UploadPartResponse {
+  session_id: string;
+  part_number: number;
+  received_bytes: number;
+  uploaded_chunks: number[];
+}
+
+export interface SignedMediaURLResponse {
+  url: string;
+  expires_at: string;
 }
 
 export interface UploadBatchRequest {

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { FolderUp, Trash2, Upload } from "lucide-react";
+import { FolderUp, Trash2, Upload, X } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -133,6 +133,96 @@ const STATUS_LABEL: Record<FileItemStatus, string> = {
 };
 
 const POLICY_NONE = "__none__";
+const CHUNKED_THRESHOLD_BYTES = 16 * 1024 * 1024;
+const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
+const PRECHECK_BATCH_SIZE = 200;
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
+
+async function uploadResumableWeb(opts: {
+  file: File;
+  relPath: string;
+  blake3: string;
+  batchId?: string;
+  uploadSource?: string;
+  flattenCameraDirs: boolean;
+  policyId?: string;
+  endpointIds?: string[];
+  isPublic: boolean;
+  signal: AbortSignal;
+  onProgress: (pct: number) => void;
+}) {
+  const session = await api.initUploadSession(
+    {
+      filename: opts.file.name,
+      rel_path: opts.relPath,
+      mime_type: opts.file.type || "application/octet-stream",
+      blake3: opts.blake3,
+      total_size: opts.file.size,
+      chunk_size: DEFAULT_CHUNK_BYTES,
+      upload_source: opts.uploadSource,
+      flatten_camera_dirs: opts.flattenCameraDirs,
+      policy_id: opts.policyId ?? null,
+      endpoint_ids: opts.endpointIds ?? [],
+      batch_id: opts.batchId ?? null,
+      is_public: opts.isPublic,
+    },
+    opts.signal,
+  );
+  const doneParts = new Set(session.uploaded_chunks ?? []);
+  const chunkSize = session.chunk_size || DEFAULT_CHUNK_BYTES;
+  let completedBytes = 0;
+  for (const partIdx of doneParts) {
+    const start = partIdx * chunkSize;
+    const end = Math.min(opts.file.size, start + chunkSize);
+    if (end > start) completedBytes += end - start;
+  }
+  if (opts.file.size > 0) {
+    opts.onProgress(Math.min(99, Math.round((completedBytes / opts.file.size) * 100)));
+  }
+
+  for (let part = 0; part < session.total_chunks; part += 1) {
+    if (opts.signal.aborted) throw new DOMException("Upload aborted", "AbortError");
+    if (doneParts.has(part)) continue;
+    const start = part * chunkSize;
+    const end = Math.min(opts.file.size, start + chunkSize);
+    const slice = opts.file.slice(start, end);
+    const partLen = end - start;
+
+    let attempt = 0;
+    while (true) {
+      try {
+        await api.uploadSessionPart(
+          session.session_id,
+          part,
+          slice,
+          (loaded) => {
+            const pct = Math.min(99, Math.round(((completedBytes + loaded) / opts.file.size) * 100));
+            opts.onProgress(pct);
+          },
+          opts.signal,
+        );
+        break;
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        attempt += 1;
+        const retryable =
+          !(err instanceof ApiError) ||
+          err.status === 0 ||
+          err.status === 429 ||
+          err.status >= 500;
+        if (!retryable || attempt >= 3) throw err;
+        await new Promise((r) => window.setTimeout(r, 600 * attempt));
+      }
+    }
+    completedBytes += partLen;
+    opts.onProgress(Math.min(99, Math.round((completedBytes / opts.file.size) * 100)));
+  }
+
+  return api.completeUploadSession(session.session_id, opts.signal);
+}
 
 export function UploadSheet({
   open,
@@ -156,6 +246,7 @@ export function UploadSheet({
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const dirInputRef = React.useRef<HTMLInputElement>(null);
+  const abortRef = React.useRef<AbortController | null>(null);
 
   React.useEffect(() => {
     if (!open || policyId !== POLICY_NONE || manualEndpointIds.length > 0) return;
@@ -178,13 +269,16 @@ export function UploadSheet({
 
     setPrechecking(true);
     try {
-      const hashed: { id: string; blake3: string; filename: string; rel_path: string }[] = [];
+      const hashed: { id: string; blake3: string; filename: string; rel_path: string; size: number }[] = [];
       for (const item of items) {
         setQueue((prev) =>
           prev.map((q) => (q.id === item.id ? { ...q, status: "hashing", progress: 0 } : q)),
         );
+        let lastPct = -1;
         const digest = await hashFileBlake3(item.file, (done, total) => {
           const pct = total > 0 ? Math.round((done / total) * 100) : 100;
+          if (pct === lastPct) return;
+          lastPct = pct;
           setQueue((prev) =>
             prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
           );
@@ -194,22 +288,36 @@ export function UploadSheet({
           blake3: digest,
           filename: item.file.name,
           rel_path: item.relPath,
+          size: item.file.size,
         });
         setQueue((prev) =>
           prev.map((q) => (q.id === item.id ? { ...q, blake3: digest, progress: 100 } : q)),
         );
       }
 
-      const precheckRes = await api.precheckAssets({
-        items: hashed.map((h) => ({
-          blake3: h.blake3,
-          filename: h.filename,
-          rel_path: h.rel_path,
-        })),
-      });
-      const dupSet = new Set(
-        precheckRes.results.filter((r) => r.exists).map((r) => r.blake3),
-      );
+      const dupSet = new Set<string>();
+      for (let offset = 0; offset < hashed.length; offset += PRECHECK_BATCH_SIZE) {
+        const chunk = hashed.slice(offset, offset + PRECHECK_BATCH_SIZE);
+        const precheckRes = await api.precheckAssets({
+          items: chunk.map((h) => ({
+            blake3: h.blake3,
+            filename: h.filename,
+            rel_path: h.rel_path,
+            size: h.size,
+          })),
+        });
+        for (const r of precheckRes.results) {
+          if (!r.exists) continue;
+          const complete = r.replica_complete ?? true;
+          const existingEps = new Set(r.endpoint_ids ?? []);
+          const manualCovered =
+            manualEndpointIds.length === 0 || manualEndpointIds.every((epId) => existingEps.has(epId));
+          if (complete && manualCovered) {
+            dupSet.add(r.blake3);
+          }
+        }
+      }
+
       setQueue((prev) =>
         prev.map((q) => {
           if (!items.some((i) => i.id === q.id)) return q;
@@ -258,9 +366,15 @@ export function UploadSheet({
     );
   };
 
+  const cancelUpload = () => {
+    abortRef.current?.abort();
+  };
+
   const startUpload = async () => {
     const pending = queue.filter((q) => q.status === "queued" || q.status === "error");
     if (pending.length === 0) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setRunning(true);
     setError(null);
     setSummary(null);
@@ -273,43 +387,80 @@ export function UploadSheet({
     let failed = 0;
 
     try {
-      const batch = await api.createUploadBatch({
-        upload_source: uploadSource.trim() || undefined,
-        flatten_camera_dirs: flattenCameraDirs,
-        policy_id: effectivePolicyId ?? null,
-        endpoint_ids: effectiveEndpointIds,
-      });
+      const batch = await api.createUploadBatch(
+        {
+          upload_source: uploadSource.trim() || undefined,
+          flatten_camera_dirs: flattenCameraDirs,
+          policy_id: effectivePolicyId ?? null,
+          endpoint_ids: effectiveEndpointIds,
+        },
+        controller.signal,
+      );
 
       for (const item of pending) {
+        if (controller.signal.aborted) break;
         setQueue((prev) =>
           prev.map((q) =>
             q.id === item.id ? { ...q, status: "uploading", progress: 0, error: undefined } : q,
           ),
         );
+        let lastPct = -1;
+        const reportProgress = (pct: number) => {
+          if (pct === lastPct) return;
+          lastPct = pct;
+          setQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
+          );
+        };
+
         try {
-          await api.uploadAsset(
-            {
+          if (item.file.size >= CHUNKED_THRESHOLD_BYTES) {
+            const digest = item.blake3 || (await hashFileBlake3(item.file));
+            await uploadResumableWeb({
               file: item.file,
               relPath: item.relPath,
+              blake3: digest,
               batchId: batch.batch_id,
               uploadSource: uploadSource.trim() || undefined,
               flattenCameraDirs,
               policyId: effectivePolicyId,
               endpointIds: effectiveEndpointIds,
               isPublic,
-            },
-            (loaded, total) => {
-              const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
-              setQueue((prev) =>
-                prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
-              );
-            },
-          );
+              signal: controller.signal,
+              onProgress: reportProgress,
+            });
+          } else {
+            await api.uploadAsset(
+              {
+                file: item.file,
+                relPath: item.relPath,
+                batchId: batch.batch_id,
+                uploadSource: uploadSource.trim() || undefined,
+                flattenCameraDirs,
+                policyId: effectivePolicyId,
+                endpointIds: effectiveEndpointIds,
+                isPublic,
+                signal: controller.signal,
+              },
+              (loaded, total) => {
+                const pct = total > 0 ? Math.round((loaded / total) * 100) : 0;
+                reportProgress(pct);
+              },
+            );
+          }
           succeeded += 1;
           setQueue((prev) =>
             prev.map((q) => (q.id === item.id ? { ...q, status: "done", progress: 100 } : q)),
           );
         } catch (err) {
+          if (isAbortError(err)) {
+            setQueue((prev) =>
+              prev.map((q) =>
+                q.id === item.id ? { ...q, status: "queued", progress: 0, error: "已取消上传" } : q,
+              ),
+            );
+            break;
+          }
           failed += 1;
           const msg = err instanceof ApiError ? err.message : "上传失败。";
           setQueue((prev) =>
@@ -319,20 +470,27 @@ export function UploadSheet({
       }
 
       let pairedLive = 0;
-      try {
-        const finalized = await api.finalizeUploadBatch(batch.batch_id);
-        pairedLive = finalized.paired_live_photos;
-      } catch {
-        // leave summary without paired count error if finalize fails
+      if (!controller.signal.aborted) {
+        try {
+          const finalized = await api.finalizeUploadBatch(batch.batch_id);
+          pairedLive = finalized.paired_live_photos;
+        } catch {
+          // leave summary without paired count error if finalize fails
+        }
       }
 
       setSummary(
-        `已完成 ${succeeded} 项上传，失败 ${failed} 项，自动配对实况照片 ${pairedLive} 组。`,
+        controller.signal.aborted
+          ? `上传已中止：已完成 ${succeeded} 项，其余文件保留在队列中可随时续传。`
+          : `已完成 ${succeeded} 项上传，失败 ${failed} 项，自动配对实况照片 ${pairedLive} 组。`,
       );
       if (succeeded > 0) onUploaded();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "创建上传批次失败。");
+      if (!isAbortError(err)) {
+        setError(err instanceof ApiError ? err.message : "创建上传批次失败。");
+      }
     } finally {
+      abortRef.current = null;
       setRunning(false);
     }
   };
@@ -529,8 +687,8 @@ export function UploadSheet({
           )}
         </div>
 
-        {error && <Alert>{error}</Alert>}
-        {summary && <Alert>{summary}</Alert>}
+        {error && <Alert className="tabular-nums">{error}</Alert>}
+        {summary && <Alert className="tabular-nums">{summary}</Alert>}
 
         <ScrollArea className="min-h-0 flex-1 rounded-md border">
           <div className="flex flex-col divide-y">
@@ -549,12 +707,10 @@ export function UploadSheet({
                     <Badge
                       variant={
                         item.status === "done"
-                          ? "healthy"
-                          : item.status === "error"
-                            ? "anomaly"
-                            : item.status === "uploading" || item.status === "hashing"
-                              ? "syncing"
-                              : "outline"
+                          ? "default"
+                          : item.status === "uploading" || item.status === "hashing"
+                            ? "secondary"
+                            : "outline"
                       }
                     >
                       {STATUS_LABEL[item.status]}
@@ -566,7 +722,7 @@ export function UploadSheet({
                   {(item.status === "uploading" || item.status === "hashing") && (
                     <Progress value={item.progress} />
                   )}
-                  {item.error && <div className="text-[11px] text-rose-500">{item.error}</div>}
+                  {item.error && <div className="text-[11px] text-muted-foreground">{item.error}</div>}
                 </div>
               ))
             )}
@@ -574,6 +730,12 @@ export function UploadSheet({
         </ScrollArea>
 
         <div className="flex items-center justify-end gap-2 border-t pt-3">
+          {running && (
+            <Button variant="outline" onClick={cancelUpload}>
+              <X className="size-4" />
+              中止上传
+            </Button>
+          )}
           <Button
             variant="outline"
             onClick={() => onOpenChange(false)}
@@ -582,6 +744,7 @@ export function UploadSheet({
             关闭
           </Button>
           <Button
+            className="tabular-nums"
             onClick={startUpload}
             disabled={running || prechecking || readyCount === 0}
           >

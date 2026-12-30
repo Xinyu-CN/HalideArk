@@ -190,6 +190,10 @@ public actor StubAPIClient: APIClientProtocol {
         throw HalideAPIError.notFound
     }
 
+    public func downloadImageToTempFile(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> URL {
+        throw HalideAPIError.notFound
+    }
+
     public func fetchSignedStreamURL(
         assetID: String,
         component: ComponentType,
@@ -360,6 +364,10 @@ public actor StubUploadEngine: UploadEngineProtocol {
         tasks.removeAll { $0.state == .completed || $0.state == .skippedDuplicate }
         broadcast()
     }
+
+    public func setWiFiOnlyUpload(_ enabled: Bool) async {}
+
+    public func isPausedForWiFiOnly() async -> Bool { false }
 
     nonisolated public func registerBackgroundTask() {}
 

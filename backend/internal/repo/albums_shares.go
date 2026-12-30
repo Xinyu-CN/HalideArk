@@ -453,6 +453,22 @@ func (s *Store) IncrementShareViewCount(ctx context.Context, shareID string) err
 	return mapPGError(err)
 }
 
+// ConsumeShareView atomically increments view_count only when the share is active and under max_views.
+func (s *Store) ConsumeShareView(ctx context.Context, shareID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE share_links
+		SET view_count = view_count + 1, updated_at = NOW()
+		WHERE id = $1::uuid
+		  AND is_revoked = FALSE
+		  AND (expires_at IS NULL OR expires_at > NOW())
+		  AND (max_views IS NULL OR view_count < max_views)
+	`, shareID)
+	if err != nil {
+		return false, mapPGError(err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // IsAssetInShare reports whether assetID belongs to the share scope.
 func (s *Store) IsAssetInShare(ctx context.Context, sh *domain.ShareLink, assetID string) (bool, error) {
 	var exists bool

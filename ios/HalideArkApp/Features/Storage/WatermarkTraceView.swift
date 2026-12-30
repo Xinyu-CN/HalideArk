@@ -332,7 +332,7 @@ public struct WatermarkTraceView: View {
             let ext = item.supportedContentTypes.compactMap(\.preferredFilenameExtension).first ?? "jpg"
             rawImageData = data
             filename = "trace_\(UUID().uuidString.prefix(8)).\(ext)"
-            previewImage = PlatformImage(data: data)
+            previewImage = await DownsampledImageDecoder.decode(data: data, maxPixelSize: 256)
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
         }

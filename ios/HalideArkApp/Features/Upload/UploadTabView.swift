@@ -33,6 +33,10 @@ final class UploadTabViewModel {
     }
 
     private static let wifiBackupKey = "halideark.wifi_background_backup"
+    private static let wifiOnlyUploadKey = "halideark.wifi_only_upload"
+    private static let backupAlbumIDKey = "halideark.backup_album_id"
+    private static let backupFolderKey = "halideark.backup_folder_path"
+    private static let backupSourceKey = "halideark.backup_upload_source"
 
     let dependencies: AppDependencies
 
@@ -68,14 +72,34 @@ final class UploadTabViewModel {
     // System albums & incremental backup
     var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     var systemAlbums: [SystemAlbumSnapshot] = []
-    var selectedAlbumID: String = ""
+    var selectedAlbumID: String = UserDefaults.standard.string(forKey: "halideark.backup_album_id") ?? "" {
+        didSet {
+            UserDefaults.standard.set(selectedAlbumID, forKey: Self.backupAlbumIDKey)
+        }
+    }
     var isScanningAlbum = false
     var isReadingAlbums = false
     var albumBackupMessage: String?
 
+    var wifiOnlyUpload: Bool {
+        didSet {
+            UserDefaults.standard.set(wifiOnlyUpload, forKey: Self.wifiOnlyUploadKey)
+            let engine = dependencies.uploadEngine
+            let enabled = wifiOnlyUpload
+            Task {
+                await engine.setWiFiOnlyUpload(enabled)
+                self.isPausedForWiFiOnly = await engine.isPausedForWiFiOnly()
+            }
+        }
+    }
+
+    var isPausedForWiFiOnly: Bool = false
+
     var wifiBackgroundBackup: Bool {
         didSet {
             UserDefaults.standard.set(wifiBackgroundBackup, forKey: Self.wifiBackupKey)
+            UserDefaults.standard.set(targetFolderPath, forKey: Self.backupFolderKey)
+            UserDefaults.standard.set(uploadSource, forKey: Self.backupSourceKey)
             if wifiBackgroundBackup {
                 dependencies.uploadEngine.scheduleBackgroundBackup()
             } else {
@@ -97,6 +121,7 @@ final class UploadTabViewModel {
         self.defaultSource = "iPhone"
         #endif
         self.uploadSource = defaultSource
+        self.wifiOnlyUpload = UserDefaults.standard.bool(forKey: Self.wifiOnlyUploadKey)
         self.wifiBackgroundBackup = UserDefaults.standard.bool(forKey: Self.wifiBackupKey)
     }
 
@@ -169,9 +194,11 @@ final class UploadTabViewModel {
     func observeQueue() async {
         let stream = await dependencies.uploadEngine.updatesStream()
         tasks = await dependencies.uploadEngine.loadQueue()
+        isPausedForWiFiOnly = await dependencies.uploadEngine.isPausedForWiFiOnly()
         for await snapshot in stream {
             if Task.isCancelled { break }
             tasks = snapshot
+            isPausedForWiFiOnly = await dependencies.uploadEngine.isPausedForWiFiOnly()
         }
     }
 
@@ -531,6 +558,25 @@ public struct UploadTabView: View {
                         .buttonStyle(NoirSecondaryButtonStyle())
                     }
                 }
+            }
+
+            Divider()
+                .overlay(NoirPalette.border(scheme))
+
+            Toggle(isOn: $viewModel.wifiOnlyUpload) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("仅在 Wi-Fi / 非计费网络下传输")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(NoirPalette.text(scheme))
+                    Text("关闭时允许在 5G/蜂窝网络、有线网卡与 VPN 下执行手动上传")
+                        .font(.caption2)
+                        .foregroundStyle(NoirPalette.muted(scheme))
+                }
+            }
+            .tint(NoirPalette.text(scheme))
+
+            if viewModel.isPausedForWiFiOnly {
+                NoirInlineErrorBanner(message: "当前为蜂窝或受限网络，已按“仅在 Wi-Fi 下传输”设置暂停队列。")
             }
 
             Divider()

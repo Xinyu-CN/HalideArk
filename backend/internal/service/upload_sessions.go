@@ -222,6 +222,13 @@ func (s *UploadService) InitUploadSession(ctx context.Context, in InitUploadSess
 	if in.TotalSize <= 0 {
 		return nil, false, fmt.Errorf("%w: total_size must be positive", domain.ErrBadRequest)
 	}
+	maxTotalBytes := int64(32 << 30)
+	if s.cfg != nil && s.cfg.MaxSessionTotalBytes > 0 {
+		maxTotalBytes = s.cfg.MaxSessionTotalBytes
+	}
+	if in.TotalSize > maxTotalBytes {
+		return nil, false, fmt.Errorf("%w: total_size exceeds maximum allowed session size", domain.ErrBadRequest)
+	}
 	chunkSize := clampChunkSize(in.ChunkSize)
 	// Keep lookup and creation atomic for competing retries on this server.
 	unlockInit := s.lockSession("init:" + hash)

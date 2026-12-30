@@ -150,6 +150,10 @@ public struct ServerConnectView: View {
                 Spacer()
             }
 
+            if let atsHint = nonLocalCleartextWarning {
+                NoirInlineErrorBanner(message: atsHint)
+            }
+
             if let (health, latencyMS) = healthResult {
                 healthStatusCard(health: health, latencyMS: latencyMS)
             } else if let healthError {
@@ -249,6 +253,29 @@ public struct ServerConnectView: View {
             return nil
         }
         return url
+    }
+
+    private var nonLocalCleartextWarning: String? {
+        guard let url = parseServerURL(),
+              url.scheme?.lowercased() == "http",
+              let host = url.host?.lowercased(),
+              !Self.isLocalOrPrivateHost(host) else {
+            return nil
+        }
+        return "iOS 安全传输策略要求公网域名使用 https:// 连接；仅局域网 IP 与 .local 主机支持 http:// 直连。"
+    }
+
+    private static func isLocalOrPrivateHost(_ host: String) -> Bool {
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local") {
+            return true
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 {
+            if parts[0] == 10 || parts[0] == 127 { return true }
+            if parts[0] == 192 && parts[1] == 168 { return true }
+            if parts[0] == 172 && (16...31).contains(parts[1]) { return true }
+        }
+        return false
     }
 
     private func performHealthCheck() async {

@@ -101,8 +101,16 @@ func TestS3Driver(t *testing.T) {
 	if !ok || err != nil || parseErr != nil || u.Path != "/photos/originals/"+name || u.Query().Get("X-Amz-Signature") == "" || u.Query().Get("X-Amz-Expires") != "120" {
 		t.Fatalf("invalid S3 presign: %v, %v", err, parseErr)
 	}
-	if cdn, ok := d.PublicURL(name); !ok || cdn != "https://cdn.example.com/edge/%E5%B7%9D%E8%A5%BF/slide%20%231.jpg" {
+	if cdn, ok := d.PublicURL(name); !ok || cdn != "https://cdn.example.com/edge/originals/%E5%B7%9D%E8%A5%BF/slide%20%231.jpg" {
 		t.Errorf("CDN URL %q", cdn)
+	}
+	stripped := testDriver(t, domain.EndpointS3, map[string]any{
+		"endpoint": "https://s3.example.com", "bucket": "photos", "prefix": "/originals/",
+		"access_key_id": "example", "secret_access_key": "example-secret",
+		"public_cdn_url": "https://cdn.example.com/originals/", "cdn_strip_prefix": true,
+	}).(*S3Driver)
+	if cdn, ok := stripped.PublicURL(name); !ok || cdn != "https://cdn.example.com/originals/%E5%B7%9D%E8%A5%BF/slide%20%231.jpg" {
+		t.Errorf("stripped CDN URL %q", cdn)
 	}
 	if _, ok := d.PublicURL("../escape"); ok {
 		t.Error("accepted traversal")

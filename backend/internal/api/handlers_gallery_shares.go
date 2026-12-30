@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -342,7 +343,7 @@ func (s *server) handleListPublicShareAssets(w http.ResponseWriter, r *http.Requ
 		mt = &v
 	}
 	items, total, subfolders, err := s.svc.ShareAlbum.ListPublicShareAssets(
-		r.Context(), token, unlock,
+		r.Context(), token, unlock, s.clientIP(r),
 		queryOptionalString(r, "subfolder"), mt,
 		queryInt(r, "page", 1), queryInt(r, "page_size", 60),
 	)
@@ -382,7 +383,13 @@ func (s *server) handleGetPublicShareAssetMedia(w http.ResponseWriter, r *http.R
 }
 
 func (s *server) handleExtractWatermark(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(w, err)
+			return
+		}
 		writeError(w, domain.ErrBadRequest)
 		return
 	}

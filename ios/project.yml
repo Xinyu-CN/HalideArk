@@ -38,15 +38,15 @@ targets:
       path: HalideArkApp/Info.plist
       properties:
         CFBundleDisplayName: HalideArk
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSPhotoLibraryUsageDescription: "HalideArk reads original photos, Live Photos, and videos directly for lossless archival backup."
         NSPhotoLibraryAddUsageDescription: "HalideArk saves downloaded archival photos and videos to your Photos library."
         NSLocalNetworkUsageDescription: "HalideArk connects to your self-hosted HalideArk server on the local network."
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
         UIBackgroundModes:
           - processing
-          - fetch
         BGTaskSchedulerPermittedIdentifiers:
           - com.halideark.app.backup
         UILaunchScreen:

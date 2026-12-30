@@ -1,6 +1,8 @@
 package api
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -181,65 +183,132 @@ func (s *server) handleFinalizeUploadBatch(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) handleUploadAsset(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeError(w, domain.ErrBadRequest)
-		return
+	maxBytes := int64(512 << 20)
+	if s.cfg != nil && s.cfg.MaxUploadBytes > 0 {
+		maxBytes = s.cfg.MaxUploadBytes
 	}
-	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
-		}
-	}()
-	file, hdr, err := r.FormFile("file")
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	mr, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, domain.ErrBadRequest)
 		return
 	}
-	defer file.Close()
 
-	in := service.UploadInput{
-		File:             file,
-		Filename:         hdr.Filename,
-		ContentType:      hdr.Header.Get("Content-Type"),
-		RelPath:          r.FormValue("rel_path"),
-		LivePhotoPairKey: r.FormValue("live_photo_pair_key"),
-		LiveContentID:    strings.TrimSpace(r.FormValue("live_content_id")),
+	var stagedPrimary *service.StagedUploadFile
+	var stagedMotion *service.StagedUploadFile
+	defer func() {
+		stagedPrimary.Cleanup()
+		stagedMotion.Cleanup()
+	}()
+
+	fields := make(map[string]string, 10)
+	var in service.UploadInput
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
+		}
+		if perr != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(perr, &maxBytesErr) {
+				writeError(w, perr)
+				return
+			}
+			writeError(w, domain.ErrBadRequest)
+			return
+		}
+		formName := part.FormName()
+		fileName := part.FileName()
+		switch {
+		case formName == "file" && fileName != "":
+			stagedPrimary.Cleanup()
+			staged, serr := s.svc.Upload.StageUploadPart(part, fileName, part.Header.Get("Content-Type"))
+			_ = part.Close()
+			if serr != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(serr, &maxBytesErr) {
+					writeError(w, serr)
+					return
+				}
+				writeError(w, serr)
+				return
+			}
+			stagedPrimary = staged
+			in.StagedFile = staged
+			in.Filename = fileName
+			in.ContentType = part.Header.Get("Content-Type")
+		case formName == "motion_file" && fileName != "":
+			stagedMotion.Cleanup()
+			staged, serr := s.svc.Upload.StageUploadPart(part, fileName, part.Header.Get("Content-Type"))
+			_ = part.Close()
+			if serr != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(serr, &maxBytesErr) {
+					writeError(w, serr)
+					return
+				}
+				writeError(w, serr)
+				return
+			}
+			stagedMotion = staged
+			in.StagedMotionFile = staged
+			in.MotionFilename = fileName
+			in.MotionContentType = part.Header.Get("Content-Type")
+		case formName != "" && fileName == "":
+			raw, rerr := io.ReadAll(io.LimitReader(part, 64<<10))
+			_ = part.Close()
+			if rerr != nil {
+				var maxBytesErr *http.MaxBytesError
+				if errors.As(rerr, &maxBytesErr) {
+					writeError(w, rerr)
+					return
+				}
+				writeError(w, domain.ErrBadRequest)
+				return
+			}
+			fields[formName] = string(raw)
+		default:
+			_ = part.Close()
+		}
 	}
-	if mfile, mhdr, merr := r.FormFile("motion_file"); merr == nil {
-		defer mfile.Close()
-		in.MotionFile = mfile
-		in.MotionFilename = mhdr.Filename
-		in.MotionContentType = mhdr.Header.Get("Content-Type")
+
+	if stagedPrimary == nil || strings.TrimSpace(in.Filename) == "" {
+		writeError(w, domain.ErrBadRequest)
+		return
 	}
-	if v := strings.TrimSpace(r.FormValue("batch_id")); v != "" {
+
+	in.RelPath = fields["rel_path"]
+	in.LivePhotoPairKey = fields["live_photo_pair_key"]
+	in.LiveContentID = strings.TrimSpace(fields["live_content_id"])
+	if v := strings.TrimSpace(fields["batch_id"]); v != "" {
 		in.BatchID = &v
 	}
-	if v := strings.TrimSpace(r.FormValue("upload_source")); v != "" {
+	if v := strings.TrimSpace(fields["upload_source"]); v != "" {
 		in.UploadSource = &v
 	}
-	if v := strings.TrimSpace(r.FormValue("flatten_camera_dirs")); v != "" {
+	if v := strings.TrimSpace(fields["flatten_camera_dirs"]); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			in.FlattenCameraDirs = &b
 		}
 	}
-	if v := strings.TrimSpace(r.FormValue("policy_id")); v != "" {
+	if v := strings.TrimSpace(fields["policy_id"]); v != "" {
 		in.PolicyID = &v
 	}
-	if v := strings.TrimSpace(r.FormValue("endpoint_ids")); v != "" {
+	if v := strings.TrimSpace(fields["endpoint_ids"]); v != "" {
 		for _, id := range strings.Split(v, ",") {
 			if id = strings.TrimSpace(id); id != "" {
 				in.EndpointIDs = append(in.EndpointIDs, id)
 			}
 		}
 	}
-	if v := strings.TrimSpace(r.FormValue("tags")); v != "" {
+	if v := strings.TrimSpace(fields["tags"]); v != "" {
 		for _, tag := range strings.Split(v, ",") {
 			if tag = strings.TrimSpace(tag); tag != "" {
 				in.Tags = append(in.Tags, tag)
 			}
 		}
 	}
-	if v := strings.TrimSpace(r.FormValue("is_public")); v != "" {
+	if v := strings.TrimSpace(fields["is_public"]); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			in.IsPublic = b
 		}

@@ -9,13 +9,22 @@ import SwiftData
 public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
     private static let multipartLimit: Int64 = 16 * 1024 * 1024
     private static let backgroundID = "com.halideark.app.backup"
+    public static let wifiOnlyDefaultsKey = "halideark.wifi_only_upload"
+    public static let wifiBackupDefaultsKey = "halideark.wifi_background_backup"
+    public static let backupAlbumIDDefaultsKey = "halideark.backup_album_id"
+    public static let backupFolderDefaultsKey = "halideark.backup_folder_path"
+    public static let backupSourceDefaultsKey = "halideark.backup_upload_source"
+    private static let bgRegisteredLock = OSAllocatedUnfairLock(initialState: false)
+
     private let api: any APIClientProtocol
     public nonisolated let modelContainer: ModelContainer
     public nonisolated let modelExecutor: any ModelExecutor
     private let staging: URL
-    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private let monitor = NWPathMonitor()
     private let logger = Logger(subsystem: "com.halideark.app", category: "Upload")
-    private var wifi: Bool?
+    private var isConnected: Bool?
+    private var isUnmetered: Bool = false
+    private var wifiOnlyUpload: Bool = UserDefaults.standard.bool(forKey: "halideark.wifi_only_upload")
     private var worker: Task<Void, Never>?
     private var listeners: [UUID: AsyncStream<[UploadTaskSnapshot]>.Continuation] = [:]
 
@@ -47,9 +56,10 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
             loaded = true
             monitor.pathUpdateHandler = { [weak self] path in
                 let connected = path.status == .satisfied
-                Task { await self?.updateNetwork(connected) }
+                let unmetered = connected && !path.isExpensive && !path.isConstrained
+                Task { await self?.updateNetwork(connected: connected, unmetered: unmetered) }
             }
-            monitor.start(queue: DispatchQueue(label: "com.halideark.app.wifi"))
+            monitor.start(queue: DispatchQueue(label: "com.halideark.app.network"))
             return true
         } catch {
             logger.error("Cannot load the upload queue. \(error.localizedDescription)")
@@ -180,9 +190,30 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
         publish()
     }
 
-    private func updateNetwork(_ connected: Bool) {
-        wifi = connected
-        if !connected {
+    private var canTransmitNow: Bool {
+        guard isConnected == true else { return false }
+        return wifiOnlyUpload ? isUnmetered : true
+    }
+
+    public func setWiFiOnlyUpload(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.wifiOnlyDefaultsKey)
+        wifiOnlyUpload = enabled
+        if !canTransmitNow {
+            worker?.cancel()
+        } else {
+            startIfReady()
+        }
+    }
+
+    public func isPausedForWiFiOnly() -> Bool {
+        _ = openQueue()
+        return wifiOnlyUpload && isConnected == true && !isUnmetered && tasks.contains(where: { $0.state == .queued })
+    }
+
+    private func updateNetwork(connected: Bool, unmetered: Bool) {
+        isConnected = connected
+        isUnmetered = unmetered
+        if !canTransmitNow {
             worker?.cancel()
         } else if let worker, worker.isCancelled {
             Task {
@@ -195,12 +226,12 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
     }
 
     private func startIfReady() {
-        guard wifi == true, worker == nil, tasks.contains(where: { $0.state == .queued }) else { return }
+        guard canTransmitNow, worker == nil, tasks.contains(where: { $0.state == .queued }) else { return }
         worker = Task { await drain() }
     }
 
     private func drain() async {
-        while !Task.isCancelled && wifi == true {
+        while !Task.isCancelled && canTransmitNow {
             let batch = Array(tasks.lazy.filter { $0.state == .queued }.prefix(8).map(\.id))
             if batch.isEmpty { break }
             await process(batch)
@@ -339,12 +370,21 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
     // MARK: - Background processing
 
     public nonisolated func registerBackgroundTask() {
+        let shouldRegister = Self.bgRegisteredLock.withLock { registered -> Bool in
+            if registered { return false }
+            registered = true
+            return true
+        }
+        guard shouldRegister else { return }
+
         BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.backgroundID, using: .main) { [weak self] task in
             guard let self, let processing = task as? BGProcessingTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
-            self.scheduleBackgroundBackup()
+            if UserDefaults.standard.bool(forKey: Self.wifiBackupDefaultsKey) {
+                self.scheduleBackgroundBackup()
+            }
             // BGProcessingTask is non-Sendable. Serialize expiration setup and completion.
             let handle = OSAllocatedUnfairLock(uncheckedState: processing)
             handle.withLock { background in
@@ -358,8 +398,10 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
     }
 
     public nonisolated func scheduleBackgroundBackup() {
+        guard UserDefaults.standard.bool(forKey: Self.wifiBackupDefaultsKey) else { return }
         let request = BGProcessingTaskRequest(identifier: Self.backgroundID)
         request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = true
         request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         do { try BGTaskScheduler.shared.submit(request) } catch {
             logger.error("Cannot schedule the backup. \(error.localizedDescription)")
@@ -367,9 +409,21 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
     }
 
     private func runBackgroundBackup() async -> Bool {
+        guard UserDefaults.standard.bool(forKey: Self.wifiBackupDefaultsKey) else { return true }
         guard openQueue() else { return false }
-        while wifi == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
-        guard wifi == true, !Task.isCancelled else { return false }
+        while isConnected == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        guard isConnected == true, isUnmetered, !Task.isCancelled else { return false }
+
+        let albumID = UserDefaults.standard.string(forKey: Self.backupAlbumIDDefaultsKey) ?? ""
+        if !albumID.isEmpty {
+            let folder = UserDefaults.standard.string(forKey: Self.backupFolderDefaultsKey) ?? ""
+            let source = UserDefaults.standard.string(forKey: Self.backupSourceDefaultsKey) ?? "iPhone"
+            _ = scanAlbumIncremental(
+                albumIdentifier: albumID,
+                options: UploadBatchOptions(targetFolderPath: folder, flattenCameraDirs: true, uploadSource: source)
+            )
+        }
+
         startIfReady()
         if let worker {
             await withTaskCancellationHandler {

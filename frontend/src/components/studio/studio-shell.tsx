@@ -6,7 +6,7 @@ import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LogoMark, TopNav, type NavLinkItem } from "@/components/media/top-nav";
-import { api } from "@/lib/api/client";
+import { api, AUTH_UNAUTHORIZED_EVENT, ensureFreshSession } from "@/lib/api/client";
 import type { AdminUser, EndpointStatus, ReplicaStatus, ScrubJobStatus } from "@/lib/api/types";
 
 export function replicaBadgeVariant(status: ReplicaStatus): "healthy" | "syncing" | "anomaly" {
@@ -63,6 +63,36 @@ export function StudioShell({
       });
     return () => {
       active = false;
+    };
+  }, [pathname, router]);
+
+  // Redirect to login whenever background refresh fails across any tab or component,
+  // and proactively refresh cookies before 15m access-token expiry so <img>/<video> tags never hit 401.
+  React.useEffect(() => {
+    const onUnauthorized = () => {
+      const next = encodeURIComponent(pathname || "/studio");
+      router.replace(`/login?next=${next}`);
+    };
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+
+    const KEEP_ALIVE_MS = 10 * 60 * 1000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void ensureFreshSession();
+      }
+    }, KEEP_ALIVE_MS);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void ensureFreshSession(KEEP_ALIVE_MS);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [pathname, router]);
 

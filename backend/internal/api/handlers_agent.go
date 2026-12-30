@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -164,21 +165,34 @@ func (s *server) handleAgentPrecheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
-func readOptionalFormFile(r *http.Request, field string) []byte {
+func readOptionalFormFile(r *http.Request, field string) ([]byte, error) {
+	if r.MultipartForm == nil || len(r.MultipartForm.File[field]) == 0 {
+		return nil, nil
+	}
 	f, _, err := r.FormFile(field)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: failed to open %s", domain.ErrBadRequest, field)
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 32<<20))
+	const maxDerivativeBytes = 32 << 20
+	data, err := io.ReadAll(io.LimitReader(f, maxDerivativeBytes+1))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("%w: failed to read %s", domain.ErrBadRequest, field)
 	}
-	return data
+	if len(data) > maxDerivativeBytes {
+		return nil, fmt.Errorf("%w: %s exceeds 32 MiB limit", domain.ErrBadRequest, field)
+	}
+	return data, nil
 }
 
 func (s *server) handleAgentIngestCommit(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(w, err)
+			return
+		}
 		writeError(w, domain.ErrBadRequest)
 		return
 	}
@@ -189,17 +203,27 @@ func (s *server) handleAgentIngestCommit(w http.ResponseWriter, r *http.Request)
 	}()
 	rawManifest := r.FormValue("manifest")
 	if strings.TrimSpace(rawManifest) == "" {
-		writeError(w, errors.Join(domain.ErrBadRequest, errors.New("manifest field is required")))
+		writeError(w, fmt.Errorf("%w: manifest field is required", domain.ErrBadRequest))
 		return
 	}
 	var manifest service.AgentIngestManifest
 	if err := json.Unmarshal([]byte(rawManifest), &manifest); err != nil {
-		writeError(w, errors.Join(domain.ErrBadRequest, errors.New("invalid manifest JSON")))
+		writeError(w, fmt.Errorf("%w: invalid manifest JSON", domain.ErrBadRequest))
 		return
 	}
-	manifest.ThumbWebP = readOptionalFormFile(r, "thumb_file")
-	manifest.PreviewWebP = readOptionalFormFile(r, "preview_file")
-	manifest.PosterPNG = readOptionalFormFile(r, "poster_file")
+	var ferr error
+	if manifest.ThumbWebP, ferr = readOptionalFormFile(r, "thumb_file"); ferr != nil {
+		writeError(w, ferr)
+		return
+	}
+	if manifest.PreviewWebP, ferr = readOptionalFormFile(r, "preview_file"); ferr != nil {
+		writeError(w, ferr)
+		return
+	}
+	if manifest.PosterPNG, ferr = readOptionalFormFile(r, "poster_file"); ferr != nil {
+		writeError(w, ferr)
+		return
+	}
 
 	asset, err := s.svc.Agent.IngestCommit(r.Context(), manifest)
 	if err != nil {
@@ -230,7 +254,13 @@ func (s *server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeError(w, err)
+			return
+		}
 		writeError(w, domain.ErrBadRequest)
 		return
 	}
@@ -242,14 +272,24 @@ func (s *server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 	var in service.AgentTaskCompleteInput
 	if raw := r.FormValue("metadata"); strings.TrimSpace(raw) != "" {
 		if err := json.Unmarshal([]byte(raw), &in); err != nil {
-			writeError(w, errors.Join(domain.ErrBadRequest, errors.New("invalid metadata JSON")))
+			writeError(w, fmt.Errorf("%w: invalid metadata JSON", domain.ErrBadRequest))
 			return
 		}
 	}
 	in.TaskID = chi.URLParam(r, "taskId")
-	in.ThumbWebP = readOptionalFormFile(r, "thumb_file")
-	in.PreviewWebP = readOptionalFormFile(r, "preview_file")
-	in.PosterPNG = readOptionalFormFile(r, "poster_file")
+	var ferr error
+	if in.ThumbWebP, ferr = readOptionalFormFile(r, "thumb_file"); ferr != nil {
+		writeError(w, ferr)
+		return
+	}
+	if in.PreviewWebP, ferr = readOptionalFormFile(r, "preview_file"); ferr != nil {
+		writeError(w, ferr)
+		return
+	}
+	if in.PosterPNG, ferr = readOptionalFormFile(r, "poster_file"); ferr != nil {
+		writeError(w, ferr)
+		return
+	}
 	task, err := s.svc.Agent.CompleteTask(r.Context(), in)
 	if err != nil {
 		writeError(w, err)

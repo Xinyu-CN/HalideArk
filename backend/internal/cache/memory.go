@@ -108,19 +108,29 @@ func (c *TTLCache[V]) evictOldestLocked() {
 	}
 }
 
+// DefaultRateLimiterMaxKeys caps tracked keys in RateLimiter to prevent memory exhaustion.
+const DefaultRateLimiterMaxKeys = 16384
+
 // RateLimiter is a sliding-window limiter keyed by an arbitrary string such as a client IP.
 type RateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	hits   map[string][]time.Time
-	now    func() time.Time
-	ops    int
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	maxKeys int
+	hits    map[string][]time.Time
+	now     func() time.Time
+	ops     int
 }
 
 // NewRateLimiter allows at most limit events per key within window.
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
-	return &RateLimiter{limit: limit, window: window, hits: make(map[string][]time.Time), now: time.Now}
+	return &RateLimiter{
+		limit:   limit,
+		window:  window,
+		maxKeys: DefaultRateLimiterMaxKeys,
+		hits:    make(map[string][]time.Time),
+		now:     time.Now,
+	}
 }
 
 // SetClock overrides the time source, used by tests.
@@ -160,6 +170,30 @@ func (l *RateLimiter) Allow(key string) bool {
 	hits := l.prune(key, now)
 	if len(hits) >= l.limit {
 		return false
+	}
+	if len(hits) == 0 && l.maxKeys > 0 && len(l.hits) >= l.maxKeys {
+		for k := range l.hits {
+			l.prune(k, now)
+		}
+		if len(l.hits) >= l.maxKeys {
+			var oldestKey string
+			var oldestTime time.Time
+			first := true
+			for k, kh := range l.hits {
+				if len(kh) == 0 {
+					oldestKey = k
+					first = false
+					break
+				}
+				last := kh[len(kh)-1]
+				if first || last.Before(oldestTime) {
+					oldestKey, oldestTime, first = k, last, false
+				}
+			}
+			if !first {
+				delete(l.hits, oldestKey)
+			}
+		}
 	}
 	l.hits[key] = append(hits, now)
 	return true

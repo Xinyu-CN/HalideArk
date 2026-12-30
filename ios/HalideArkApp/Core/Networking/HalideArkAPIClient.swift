@@ -171,6 +171,13 @@ public actor HalideArkAPIClient: APIClientProtocol {
         return try await execute(makeRequest(path, query: query), authenticated: !isPublic)
     }
 
+    public func downloadImageToTempFile(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> URL {
+        let path = (isPublic ? "public/" : "") + "assets/\(segment(assetID))/media"
+        let query = isPublic ? [] : [URLQueryItem(name: "variant", value: variant.rawValue)]
+        let request = try makeRequest(path, query: query)
+        return try await downloadToTempFile(request, authenticated: !isPublic)
+    }
+
     public func fetchSignedStreamURL(
         assetID: String, component: ComponentType, variant: MediaVariant, download: Bool
     ) async throws -> URL {
@@ -315,20 +322,32 @@ public actor HalideArkAPIClient: APIClientProtocol {
         let safeFilename = Self.sanitizeMultipartHeaderValue(filename.isEmpty ? "trace.jpg" : filename)
         let mimeType = Self.inferMimeType(forFilename: safeFilename)
 
-        var body = Data()
-        body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".utf8))
-        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
-        body.append(imageData)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halideark-wm-\(UUID().uuidString).tmp")
+        FileManager.default.createFile(atPath: tempURL.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let contentLength: Int64
+        do {
+            let writer = try FileHandle(forWritingTo: tempURL)
+            defer { try? writer.close() }
+            try writer.write(contentsOf: Data("--\(boundary)\r\n".utf8))
+            try writer.write(contentsOf: Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".utf8))
+            try writer.write(contentsOf: Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+            try writer.write(contentsOf: imageData)
+            try writer.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+            contentLength = Int64(try writer.offset())
+        } catch {
+            throw HalideAPIError.transport("Failed to prepare watermark upload: \(error.localizedDescription)")
+        }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = body
+        request.setValue(String(contentLength), forHTTPHeaderField: "Content-Length")
 
-        return try HalideHTTP.decode(WatermarkTraceResponse.self, from: await execute(request))
+        return try HalideHTTP.decode(WatermarkTraceResponse.self, from: await execute(request, file: tempURL))
     }
 
     // MARK: - Transport
@@ -392,6 +411,30 @@ public actor HalideArkAPIClient: APIClientProtocol {
         }
         try HalideHTTP.validate(http, data: data)
         return data
+    }
+
+    private func downloadToTempFile(_ request: URLRequest, authenticated: Bool = true) async throws -> URL {
+        let base = try requireServerURL()
+        var request = request
+        var token: String?
+        if authenticated {
+            guard let credentials = keychain.load(), credentials.matches(base) else { throw HalideAPIError.unauthorized }
+            token = credentials.accessToken
+            request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+        }
+        var (fileURL, http) = try await HalideHTTP.download(request, using: session)
+        if http.statusCode == 401, let token {
+            try? FileManager.default.removeItem(at: fileURL)
+            let rotated = try await tokenRefreshActor.refreshAccessToken(serverURL: base, failedAccessToken: token)
+            request.setValue("Bearer \(rotated)", forHTTPHeaderField: "Authorization")
+            (fileURL, http) = try await HalideHTTP.download(request, using: session)
+        }
+        if !(200..<300).contains(http.statusCode) {
+            let errData = (try? Data(contentsOf: fileURL)) ?? Data()
+            try? FileManager.default.removeItem(at: fileURL)
+            try HalideHTTP.validate(http, data: errData)
+        }
+        return fileURL
     }
 
     private nonisolated static func sanitizeMultipartHeaderValue(_ value: String) -> String {
@@ -569,6 +612,36 @@ enum HalideHTTP {
             throw HalideAPIError.transport("Invalid HTTP response.")
         }
         return (result.0, http)
+    }
+
+    static func download(_ request: URLRequest, using session: URLSession) async throws -> (URL, HTTPURLResponse) {
+        var request = request
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let downloadedURL: URL
+        let response: URLResponse
+        do {
+            (downloadedURL, response) = try await session.download(for: request)
+        } catch {
+            try Task.checkCancellation()
+            throw HalideAPIError.transport(error.localizedDescription)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: downloadedURL)
+            throw HalideAPIError.transport("Invalid HTTP response.")
+        }
+        let targetURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halideark-img-\(UUID().uuidString).img")
+        do {
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                try FileManager.default.removeItem(at: targetURL)
+            }
+            try FileManager.default.moveItem(at: downloadedURL, to: targetURL)
+        } catch {
+            try? FileManager.default.removeItem(at: downloadedURL)
+            throw HalideAPIError.transport(error.localizedDescription)
+        }
+        return (targetURL, http)
     }
 
     static func validate(_ http: HTTPURLResponse, data: Data) throws {
