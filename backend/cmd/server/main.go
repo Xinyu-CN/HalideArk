@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,10 +28,43 @@ import (
 )
 
 func main() {
+	healthcheck := flag.Bool("healthcheck", false, "probe local /api/v1/health endpoint and exit")
+	flag.Parse()
+	if *healthcheck {
+		if err := probeHealth(os.Getenv("HTTP_ADDR")); err != nil {
+			slog.Error("healthcheck failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("server exited with error", "err", err)
 		os.Exit(1)
 	}
+}
+
+func probeHealth(httpAddr string) error {
+	addr := strings.TrimSpace(httpAddr)
+	if addr == "" {
+		addr = ":8080"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		port = strings.TrimPrefix(addr, ":")
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + "/api/v1/health")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected health status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func run() error {

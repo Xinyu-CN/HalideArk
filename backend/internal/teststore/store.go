@@ -64,6 +64,8 @@ func (m *Store) nextID(prefix string) string {
 
 func (m *Store) Ping(context.Context) error { return nil }
 func (m *Store) GetAdminByUsername(_ context.Context, u string) (*domain.AdminUser, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.admin.Username != u {
 		return nil, domain.ErrNotFound
 	}
@@ -71,6 +73,8 @@ func (m *Store) GetAdminByUsername(_ context.Context, u string) (*domain.AdminUs
 	return &c, nil
 }
 func (m *Store) GetAdminByID(_ context.Context, id string) (*domain.AdminUser, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.admin.ID != id {
 		return nil, domain.ErrNotFound
 	}
@@ -78,14 +82,20 @@ func (m *Store) GetAdminByID(_ context.Context, id string) (*domain.AdminUser, e
 	return &c, nil
 }
 func (m *Store) UpdateAdminLastLogin(_ context.Context, _ string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.admin.LastLoginAt = &at
 	return nil
 }
 func (m *Store) BumpRefreshTokenVersion(context.Context, string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.admin.RefreshTokenVersion++
 	return nil
 }
 func (m *Store) ListEndpoints(context.Context) ([]domain.StorageEndpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]domain.StorageEndpoint, 0, len(m.eps))
 	for _, ep := range m.eps {
 		out = append(out, ep)
@@ -93,6 +103,8 @@ func (m *Store) ListEndpoints(context.Context) ([]domain.StorageEndpoint, error)
 	return out, nil
 }
 func (m *Store) GetEndpoint(_ context.Context, id string) (*domain.StorageEndpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	ep, ok := m.eps[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -103,15 +115,21 @@ func (m *Store) GetPublicEdgeEndpoint(context.Context) (*domain.StorageEndpoint,
 	return nil, domain.ErrNotFound
 }
 func (m *Store) CreateEndpoint(_ context.Context, in domain.StorageEndpoint) (*domain.StorageEndpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	in.ID = m.nextID("ep")
 	m.eps[in.ID] = in
 	return &in, nil
 }
 func (m *Store) UpdateEndpoint(_ context.Context, in domain.StorageEndpoint) (*domain.StorageEndpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.eps[in.ID] = in
 	return &in, nil
 }
 func (m *Store) DeleteEndpoint(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.eps, id)
 	return nil
 }
@@ -119,6 +137,8 @@ func (m *Store) UpdateEndpointStatus(context.Context, string, domain.EndpointSta
 	return nil
 }
 func (m *Store) ListPolicies(context.Context) ([]domain.StoragePolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]domain.StoragePolicy, 0, len(m.policies))
 	for _, p := range m.policies {
 		out = append(out, p)
@@ -126,6 +146,8 @@ func (m *Store) ListPolicies(context.Context) ([]domain.StoragePolicy, error) {
 	return out, nil
 }
 func (m *Store) GetPolicy(_ context.Context, id string) (*domain.StoragePolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	p, ok := m.policies[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -133,6 +155,8 @@ func (m *Store) GetPolicy(_ context.Context, id string) (*domain.StoragePolicy, 
 	return &p, nil
 }
 func (m *Store) GetDefaultPolicy(context.Context) (*domain.StoragePolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, p := range m.policies {
 		if p.IsDefault {
 			c := p
@@ -142,15 +166,21 @@ func (m *Store) GetDefaultPolicy(context.Context) (*domain.StoragePolicy, error)
 	return nil, domain.ErrNotFound
 }
 func (m *Store) CreatePolicy(_ context.Context, in domain.StoragePolicy) (*domain.StoragePolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	in.ID = m.nextID("pol")
 	m.policies[in.ID] = in
 	return &in, nil
 }
 func (m *Store) UpdatePolicy(_ context.Context, in domain.StoragePolicy) (*domain.StoragePolicy, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.policies[in.ID] = in
 	return &in, nil
 }
 func (m *Store) DeletePolicy(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.policies, id)
 	return nil
 }
@@ -190,11 +220,13 @@ func (m *Store) ListReplicasForHeal(context.Context, []string, *string) ([]domai
 	return nil, nil
 }
 func (m *Store) ListReplicasByAsset(_ context.Context, id string) ([]domain.AssetReplica, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	a, ok := m.assets[id]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	return a.Replicas, nil
+	return slices.Clone(a.Replicas), nil
 }
 func (m *Store) LookupStoragePathHash(_ context.Context, endpointID, rel string) (string, bool, error) {
 	m.mu.Lock()
@@ -209,6 +241,8 @@ func (m *Store) LookupStoragePathHash(_ context.Context, endpointID, rel string)
 	return "", false, nil
 }
 func (m *Store) CreateScrubJob(_ context.Context, j domain.ScrubJob) (*domain.ScrubJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	j.ID = m.nextID("job")
 	return &j, nil
 }
@@ -217,6 +251,8 @@ func (m *Store) ListScrubJobs(context.Context, int) ([]domain.ScrubJob, error) {
 	return []domain.ScrubJob{}, nil
 }
 func (m *Store) ListFolders(context.Context) ([]domain.Folder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]domain.Folder, 0, len(m.folders))
 	for _, f := range m.folders {
 		out = append(out, f)
@@ -224,6 +260,8 @@ func (m *Store) ListFolders(context.Context) ([]domain.Folder, error) {
 	return out, nil
 }
 func (m *Store) GetFolder(_ context.Context, id string) (*domain.Folder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	f, ok := m.folders[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -231,6 +269,8 @@ func (m *Store) GetFolder(_ context.Context, id string) (*domain.Folder, error) 
 	return &f, nil
 }
 func (m *Store) GetFolderByDisplayPath(_ context.Context, dp string) (*domain.Folder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, f := range m.folders {
 		if f.DisplayPath == dp {
 			c := f
@@ -267,6 +307,8 @@ func (m *Store) CreateFolder(ctx context.Context, raw string) (*domain.FolderNod
 	return &domain.FolderNode{ID: f.ID, Name: f.Name, DisplayPath: f.DisplayPath, TreePath: f.TreePath, Children: []*domain.FolderNode{}}, nil
 }
 func (m *Store) RenameFolder(_ context.Context, id, name string) (*domain.FolderNode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	f, ok := m.folders[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -277,6 +319,8 @@ func (m *Store) RenameFolder(_ context.Context, id, name string) (*domain.Folder
 	return &domain.FolderNode{ID: f.ID, Name: f.Name, DisplayPath: f.DisplayPath, TreePath: f.TreePath, Children: []*domain.FolderNode{}}, nil
 }
 func (m *Store) DeleteFolder(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.folders, id)
 	return nil
 }
@@ -288,11 +332,15 @@ func (m *Store) ListSubtreeAssets(context.Context, string) ([]domain.Asset, erro
 }
 func (m *Store) ListTags(context.Context) ([]domain.Tag, error) { return []domain.Tag{}, nil }
 func (m *Store) CreateTag(_ context.Context, name string) (*domain.Tag, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	t := domain.Tag{ID: m.nextID("tag"), Name: name}
 	m.tags[name] = t
 	return &t, nil
 }
 func (m *Store) DeleteTag(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for name, tag := range m.tags {
 		if tag.ID == id {
 			delete(m.tags, name)
@@ -301,19 +349,28 @@ func (m *Store) DeleteTag(_ context.Context, id string) error {
 	return nil
 }
 func (m *Store) CreateUploadBatch(_ context.Context, b domain.UploadBatch) (*domain.UploadBatch, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	b.ID = m.nextID("batch")
 	b.Status = "OPEN"
-	m.batches[b.ID] = &b
-	return &b, nil
+	cp := b
+	m.batches[b.ID] = &cp
+	out := cp
+	return &out, nil
 }
 func (m *Store) GetUploadBatch(_ context.Context, id string) (*domain.UploadBatch, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	b, ok := m.batches[id]
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
-	return b, nil
+	cp := *b
+	return &cp, nil
 }
 func (m *Store) IncrementUploadBatchFiles(_ context.Context, id string, fd, pd int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if b, ok := m.batches[id]; ok {
 		b.TotalFiles += fd
 		b.PairedLivePhotos += pd
@@ -321,6 +378,8 @@ func (m *Store) IncrementUploadBatchFiles(_ context.Context, id string, fd, pd i
 	return nil
 }
 func (m *Store) FinalizeUploadBatch(_ context.Context, id, st string, paired int, at *time.Time) (*domain.UploadBatch, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	b, ok := m.batches[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -328,7 +387,8 @@ func (m *Store) FinalizeUploadBatch(_ context.Context, id, st string, paired int
 	b.Status = st
 	b.PairedLivePhotos = paired
 	b.FinalizedAt = at
-	return b, nil
+	cp := *b
+	return &cp, nil
 }
 func (m *Store) ListBatchAssets(context.Context, string) ([]domain.Asset, error) {
 	return nil, nil
@@ -442,7 +502,12 @@ func (m *Store) PromoteAssetToLivePhoto(_ context.Context, photoID, motionID str
 	delete(m.assets, motionID)
 	return copyAsset(photo), nil
 }
-func (m *Store) DeleteAsset(_ context.Context, id string) error { delete(m.assets, id); return nil }
+func (m *Store) DeleteAsset(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.assets, id)
+	return nil
+}
 func (m *Store) ListUploadSources(context.Context) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -456,9 +521,11 @@ func (m *Store) ListUploadSources(context.Context) ([]string, error) {
 	return sources, nil
 }
 func (m *Store) ListAssets(context.Context, domain.AssetFilter) ([]domain.Asset, int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]domain.Asset, 0, len(m.assets))
 	for _, a := range m.assets {
-		out = append(out, *a)
+		out = append(out, *copyAsset(a))
 	}
 	return out, len(out), nil
 }
@@ -500,6 +567,8 @@ func (m *Store) ListAlbums(context.Context, bool) ([]domain.Album, error) {
 	return []domain.Album{}, nil
 }
 func (m *Store) GetAlbum(_ context.Context, id string) (*domain.Album, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	al, ok := m.albums[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -510,15 +579,24 @@ func (m *Store) GetAlbumBySlug(context.Context, string, bool) (*domain.Album, er
 	return nil, domain.ErrNotFound
 }
 func (m *Store) CreateAlbum(_ context.Context, in domain.Album) (*domain.Album, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	in.ID = m.nextID("alb")
 	m.albums[in.ID] = in
 	return &in, nil
 }
 func (m *Store) UpdateAlbum(_ context.Context, in domain.Album) (*domain.Album, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.albums[in.ID] = in
 	return &in, nil
 }
-func (m *Store) DeleteAlbum(_ context.Context, id string) error { delete(m.albums, id); return nil }
+func (m *Store) DeleteAlbum(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.albums, id)
+	return nil
+}
 func (m *Store) AddAlbumItems(context.Context, string, []string) (int, error) {
 	return 0, nil
 }
@@ -540,6 +618,8 @@ func (m *Store) CreateShare(_ context.Context, in domain.ShareLink, assetIDs []s
 	return &cp, nil
 }
 func (m *Store) ListShares(context.Context) ([]domain.ShareLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]domain.ShareLink, 0, len(m.shares))
 	for _, s := range m.shares {
 		out = append(out, *s)
@@ -547,6 +627,8 @@ func (m *Store) ListShares(context.Context) ([]domain.ShareLink, error) {
 	return out, nil
 }
 func (m *Store) GetShareByID(_ context.Context, id string) (*domain.ShareLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	s, ok := m.shares[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -555,6 +637,8 @@ func (m *Store) GetShareByID(_ context.Context, id string) (*domain.ShareLink, e
 	return &cp, nil
 }
 func (m *Store) GetShareByToken(_ context.Context, token string) (*domain.ShareLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, s := range m.shares {
 		if s.Token == token {
 			cp := *s
@@ -564,6 +648,8 @@ func (m *Store) GetShareByToken(_ context.Context, token string) (*domain.ShareL
 	return nil, domain.ErrNotFound
 }
 func (m *Store) GetShareByCode(_ context.Context, code string) (*domain.ShareLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, s := range m.shares {
 		if strings.EqualFold(s.ShareCode, code) {
 			cp := *s
@@ -573,6 +659,8 @@ func (m *Store) GetShareByCode(_ context.Context, code string) (*domain.ShareLin
 	return nil, domain.ErrNotFound
 }
 func (m *Store) UpdateShare(_ context.Context, id string, in repo.UpdateShareFields) (*domain.ShareLink, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	s, ok := m.shares[id]
 	if !ok {
 		return nil, domain.ErrNotFound
@@ -583,8 +671,15 @@ func (m *Store) UpdateShare(_ context.Context, id string, in repo.UpdateShareFie
 	cp := *s
 	return &cp, nil
 }
-func (m *Store) DeleteShare(_ context.Context, id string) error { delete(m.shares, id); return nil }
+func (m *Store) DeleteShare(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.shares, id)
+	return nil
+}
 func (m *Store) IncrementShareViewCount(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if s, ok := m.shares[id]; ok {
 		s.ViewCount++
 	}
@@ -604,9 +699,11 @@ func (m *Store) IsAssetInShare(_ context.Context, sh *domain.ShareLink, id strin
 	return slices.Contains(m.shareItems[sh.ID], id), nil
 }
 func (m *Store) ListShareAssets(context.Context, *domain.ShareLink, *string, *domain.MediaType, int, int) ([]domain.Asset, int, []domain.SubfolderSummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	out := make([]domain.Asset, 0, len(m.assets))
 	for _, a := range m.assets {
-		out = append(out, *a)
+		out = append(out, *copyAsset(a))
 	}
 	return out, len(out), []domain.SubfolderSummary{}, nil
 }

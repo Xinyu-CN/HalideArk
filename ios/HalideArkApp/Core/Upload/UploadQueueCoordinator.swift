@@ -256,7 +256,7 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
         return wifiOnlyUpload && isConnected == true && !isUnmetered && tasks.contains(where: { $0.state == .queued })
     }
 
-    private func updateNetwork(connected: Bool, unmetered: Bool) {
+    func updateNetwork(connected: Bool, unmetered: Bool) {
         isConnected = connected
         isUnmetered = unmetered
         if !canTransmitNow {

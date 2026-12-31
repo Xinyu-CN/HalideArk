@@ -22,7 +22,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libvips42 \
     libheif1 \
     ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 halideark \
+    && useradd --system --uid 10001 --gid halideark --no-create-home --shell /usr/sbin/nologin halideark
 
 COPY --from=builder /out/halideark-agent /usr/local/bin/halideark-agent
+USER halideark
 ENTRYPOINT ["/usr/local/bin/halideark-agent"]

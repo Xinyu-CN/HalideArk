@@ -623,7 +623,7 @@ func (r *Runner) processAndCommit(ctx context.Context, primary, motion *localFil
 	if manifest.IsPublic && r.boot != nil && r.boot.PublicEdgeID != nil {
 		if edgeDrv := r.drivers[*r.boot.PublicEdgeID]; edgeDrv != nil {
 			if len(thumbWebP) > 0 {
-				rel := "public/thumbs/" + primary.blake3 + ".webp"
+				rel := service.PublicEdgeThumbKey(primary.blake3)
 				if err := edgeDrv.Put(ctx, rel, bytes.NewReader(thumbWebP), int64(len(thumbWebP)), "image/webp"); err == nil {
 					if u, ok := edgeDrv.PublicURL(rel); ok {
 						manifest.PublicEdgeThumb = &u
@@ -631,7 +631,7 @@ func (r *Runner) processAndCommit(ctx context.Context, primary, motion *localFil
 				}
 			}
 			if len(previewWebP) > 0 {
-				rel := "public/previews/" + primary.blake3 + ".webp"
+				rel := service.PublicEdgePreviewKey(primary.blake3)
 				if err := edgeDrv.Put(ctx, rel, bytes.NewReader(previewWebP), int64(len(previewWebP)), "image/webp"); err == nil {
 					if u, ok := edgeDrv.PublicURL(rel); ok {
 						manifest.PublicEdgeURL = &u

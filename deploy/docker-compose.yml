@@ -43,6 +43,10 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       ALLOW_ORIGINAL_PRESIGN_TTL: ${ALLOW_ORIGINAL_PRESIGN_TTL:-10m}
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-20}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-536870912}
+      MAX_SESSION_TOTAL_BYTES: ${MAX_SESSION_TOTAL_BYTES:-34359738368}
     volumes:
       - ${HOST_MEDIA_DIR:-../data/storage/local-primary}:/data/storage/local-primary
       - ${HOST_BACKUP_DIR:-../data/storage/local-backup}:/data/storage/local-backup

@@ -445,30 +445,7 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 	if isVideo {
 		if s.media != nil {
 			if vm, err := s.media.InspectVideo(ctx, primaryPath); err == nil && vm != nil {
-				asset.Width = vm.Width
-				asset.Height = vm.Height
-				if vm.DurationMS > 0 {
-					d := vm.DurationMS
-					asset.DurationMS = &d
-				}
-				if vm.VideoCodec != "" {
-					vc := vm.VideoCodec
-					asset.VideoCodec = &vc
-				}
-				if vm.FPS > 0 {
-					fps := vm.FPS
-					asset.FPS = &fps
-				}
-				if vm.MimeType != "" {
-					asset.MimeType = vm.MimeType
-				}
-				asset.CapturedAt = vm.CapturedAt
-				asset.CameraMake = vm.CameraMake
-				asset.CameraModel = vm.CameraModel
-				asset.LiveContentID = vm.LiveContentID
-				if vm.RawMetadata != nil {
-					asset.ExifRaw = vm.RawMetadata
-				}
+				ApplyVideoMetadata(&asset, vm)
 			} else if err != nil {
 				slog.Warn("video inspection failed", "filename", filePart, "err", err)
 			}
@@ -498,26 +475,7 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 		}
 		if s.media != nil {
 			if pm, err := s.media.InspectPhoto(ctx, photoData, filePart); err == nil && pm != nil {
-				asset.Width = pm.Width
-				asset.Height = pm.Height
-				if pm.MimeType != "" {
-					asset.MimeType = pm.MimeType
-				}
-				asset.CapturedAt = pm.CapturedAt
-				asset.CameraMake = pm.CameraMake
-				asset.CameraModel = pm.CameraModel
-				asset.LensModel = pm.LensModel
-				asset.FocalLengthMM = pm.FocalLengthMM
-				asset.Aperture = pm.Aperture
-				asset.ShutterSpeed = pm.ShutterSpeed
-				asset.ShutterSeconds = pm.ShutterSeconds
-				asset.ISO = pm.ISO
-				asset.GPSLat = pm.GPSLat
-				asset.GPSLon = pm.GPSLon
-				asset.LiveContentID = pm.LiveContentID
-				if pm.ExifRaw != nil {
-					asset.ExifRaw = pm.ExifRaw
-				}
+				ApplyPhotoMetadata(&asset, pm)
 			} else if err != nil {
 				slog.Warn("photo inspection failed", "filename", filePart, "err", err)
 			}
@@ -953,7 +911,7 @@ func (s *UploadService) SyncAssetToPublicEdge(ctx context.Context, assetID strin
 	}
 	var edgeURL, edgeThumbURL *string
 	if thumbData, err := s.derivatives.Read(asset.ID, cache.DerivativeThumb); err == nil {
-		rel := "public/thumbs/" + asset.ID + ".webp"
+		rel := PublicEdgeThumbKey(asset.PrimaryBlake3)
 		if err := drv.Put(ctx, rel, bytes.NewReader(thumbData), int64(len(thumbData)), "image/webp"); err == nil {
 			if u, ok := drv.PublicURL(rel); ok && u != "" {
 				edgeThumbURL = &u
@@ -970,7 +928,7 @@ func (s *UploadService) SyncAssetToPublicEdge(ctx context.Context, assetID strin
 				previewData = wmBytes
 			}
 		}
-		rel := "public/previews/" + asset.ID + ".webp"
+		rel := PublicEdgePreviewKey(asset.PrimaryBlake3)
 		if err := drv.Put(ctx, rel, bytes.NewReader(previewData), int64(len(previewData)), "image/webp"); err == nil {
 			if u, ok := drv.PublicURL(rel); ok && u != "" {
 				edgeURL = &u

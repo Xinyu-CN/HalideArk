@@ -26,6 +26,7 @@
 		88F7DF49BA0C9227945A9CEA /* HalideArkApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C377495C62D7BAB42108AEB /* HalideArkApp.swift */; };
 		899C7D6D8B4D0761779D1390 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDCC3E679248014ED53D7906 /* MainTabView.swift */; };
 		8BBE8875D52666AC674F6F74 /* CoreEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFAA28AA4D2A4808A63B5458 /* CoreEngineTests.swift */; };
+		96DBE86660AFD37264CEAECA /* UploadQueueCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 784D512FB9D7F01D1A9EB90D /* UploadQueueCoordinatorTests.swift */; };
 		9AC5753FD19C9D1BFF7402ED /* FilterSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD4306DD3E4D2914CB6B79CE /* FilterSheetView.swift */; };
 		A5B5B654983AE6E6B1088A18 /* UploadQueueCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BCFB294EB147AF9B17C7289 /* UploadQueueCoordinator.swift */; };
 		BF2B0882C71F39E5F6985AE9 /* MasonryAssetGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4ECF7E1D94E4B0A8D4B2D0E /* MasonryAssetGrid.swift */; };
@@ -37,6 +38,8 @@
 		EE23E5DC5C500E463E395B62 /* NoirComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DFC9363855EAB4AC5D8CE89 /* NoirComponents.swift */; };
 		F4375CB833CBBD64AE37E09E /* ThumbHash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C285D0A239B251FF48D858C /* ThumbHash.swift */; };
 		F5EF737FD9CBFF8942AFC119 /* ThumbHashAsyncImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A15E833EF151EF68D0E0D85 /* ThumbHashAsyncImage.swift */; };
+		F858F6B5B7AC021690CCD604 /* AppIcon60x60@3x.png in Resources */ = {isa = PBXBuildFile; fileRef = FE1F3333F851177D07164D29 /* AppIcon60x60@3x.png */; };
+		F909FF9C24947A1E1982C44D /* AppIcon60x60@2x.png in Resources */ = {isa = PBXBuildFile; fileRef = 41FE4CB664BC0740FD38EE89 /* AppIcon60x60@2x.png */; };
 		F9DC47C29F20AA3F2BA30B00 /* ResumableUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20B1D78C30BCB3B105EF8E74 /* ResumableUpload.swift */; };
 		FA17044A958CA622B52EF9FB /* ShareConfigSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BCF0955F176ECD0CE0885EF /* ShareConfigSheetView.swift */; };
 /* End PBXBuildFile section */
@@ -61,6 +64,7 @@
 		3490E36F22467930853C8B6D /* StorageTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageTabView.swift; sourceTree = "<group>"; };
 		3D6F94C7C327CDE7A01F5D0A /* TokenRefreshActor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TokenRefreshActor.swift; sourceTree = "<group>"; };
 		41DDA60AFB3096B1C1231895 /* PhotoKitExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoKitExtractor.swift; sourceTree = "<group>"; };
+		41FE4CB664BC0740FD38EE89 /* AppIcon60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon60x60@2x.png"; sourceTree = "<group>"; };
 		4C377495C62D7BAB42108AEB /* HalideArkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HalideArkApp.swift; sourceTree = "<group>"; };
 		5CDF14D38D1A7BD55032A000 /* Protocols.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocols.swift; sourceTree = "<group>"; };
 		5DFC9363855EAB4AC5D8CE89 /* NoirComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoirComponents.swift; sourceTree = "<group>"; };
@@ -68,6 +72,7 @@
 		6C285D0A239B251FF48D858C /* ThumbHash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbHash.swift; sourceTree = "<group>"; };
 		7178459980E99E7BE8075BFF /* UploadModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadModels.swift; sourceTree = "<group>"; };
 		728580B76861A100F51E02E1 /* SettingsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheetView.swift; sourceTree = "<group>"; };
+		784D512FB9D7F01D1A9EB90D /* UploadQueueCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadQueueCoordinatorTests.swift; sourceTree = "<group>"; };
 		7A15E833EF151EF68D0E0D85 /* ThumbHashAsyncImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThumbHashAsyncImage.swift; sourceTree = "<group>"; };
 		850533D0C4F92164A0C3B204 /* HalideArkApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = HalideArkApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9128401EC47EA377F17F2CFE /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -86,6 +91,7 @@
 		E60AE40858335BC059130767 /* UploadTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadTabView.swift; sourceTree = "<group>"; };
 		EF5EF231632CF3F964758A3E /* HalideArkAPIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HalideArkAPIClient.swift; sourceTree = "<group>"; };
 		F47086DA9B094DAB386DCA62 /* LibraryTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryTabView.swift; sourceTree = "<group>"; };
+		FE1F3333F851177D07164D29 /* AppIcon60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon60x60@3x.png"; sourceTree = "<group>"; };
 		FE2EB09870FB2BB1DC9F3CA6 /* NoirTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoirTheme.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -100,6 +106,15 @@
 			path = Shared;
 			sourceTree = "<group>";
 		};
+		16C516B0BC5EAEB110693496 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				41FE4CB664BC0740FD38EE89 /* AppIcon60x60@2x.png */,
+				FE1F3333F851177D07164D29 /* AppIcon60x60@3x.png */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 		18BA5BF5F1F098DD2CC9CE7A /* HalideArkApp */ = {
 			isa = PBXGroup;
 			children = (
@@ -107,6 +122,7 @@
 				DF3C7C8C84004D05CDB47B0F /* App */,
 				A83A50BC60901371200057B2 /* Core */,
 				8BA0FE3D96EE21E6E9E8CC48 /* Features */,
+				16C516B0BC5EAEB110693496 /* Resources */,
 				0BB411EF09C1CEA0568B06B4 /* Shared */,
 			);
 			path = HalideArkApp;
@@ -135,6 +151,7 @@
 			children = (
 				D23380067465D31917AE37FE /* BaselineTests.swift */,
 				DFAA28AA4D2A4808A63B5458 /* CoreEngineTests.swift */,
+				784D512FB9D7F01D1A9EB90D /* UploadQueueCoordinatorTests.swift */,
 			);
 			path = HalideArkAppTests;
 			sourceTree = "<group>";
@@ -299,6 +316,7 @@
 			buildConfigurationList = 14F2297D2303C4352CC82A35 /* Build configuration list for PBXNativeTarget "HalideArkApp" */;
 			buildPhases = (
 				80802624E1A7D712E86185D0 /* Sources */,
+				F240A849165B192B419934B5 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -363,6 +381,18 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		F240A849165B192B419934B5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F909FF9C24947A1E1982C44D /* AppIcon60x60@2x.png in Resources */,
+				F858F6B5B7AC021690CCD604 /* AppIcon60x60@3x.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		80802624E1A7D712E86185D0 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -407,6 +437,7 @@
 			files = (
 				5030CB7B9E0A20DB14E9E8B2 /* BaselineTests.swift in Sources */,
 				8BBE8875D52666AC674F6F74 /* CoreEngineTests.swift in Sources */,
+				96DBE86660AFD37264CEAECA /* UploadQueueCoordinatorTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

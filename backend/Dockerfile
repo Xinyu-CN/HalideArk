@@ -22,13 +22,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libvips42 \
     libheif1 \
     ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 halideark \
+    && useradd --system --uid 10001 --gid halideark --no-create-home --shell /usr/sbin/nologin halideark
 
 WORKDIR /app
 COPY --from=builder /out/halideark-server /app/halideark-server
 COPY contracts/schema.sql /app/contracts/schema.sql
 
-RUN mkdir -p /data/storage/local-primary /data/cache/derivatives /data/cache/share-lru /data/tmp
+RUN mkdir -p /data/storage/local-primary /data/cache/derivatives /data/cache/share-lru /data/tmp \
+    && chown -R halideark:halideark /app /data
 
 ENV HTTP_ADDR=:8080 \
     SCHEMA_SQL_PATH=/app/contracts/schema.sql \
@@ -37,5 +40,8 @@ ENV HTTP_ADDR=:8080 \
     SHARE_LRU_DIR=/data/cache/share-lru \
     UPLOAD_TMP_DIR=/data/tmp
 
+USER halideark
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["/app/halideark-server", "-healthcheck"]
 CMD ["/app/halideark-server"]

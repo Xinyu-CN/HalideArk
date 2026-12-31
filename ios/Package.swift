@@ -9,7 +9,7 @@ let package = Package(
         .target(
             name: "HalideArkCore",
             path: "HalideArkApp",
-            exclude: ["App", "Features", "Info.plist", "Shared/NoirTheme.swift", "Core/Upload"],
+            exclude: ["App", "Resources", "Features", "Info.plist", "Shared/NoirTheme.swift", "Core/Upload"],
             sources: [
                 "Shared/Models.swift", "Shared/Protocols.swift",
                 "Core/Security", "Core/Crypto", "Core/Media", "Core/Networking"
@@ -19,7 +19,7 @@ let package = Package(
             name: "HalideArkCoreTests",
             dependencies: ["HalideArkCore"],
             path: "HalideArkAppTests",
-            exclude: ["BaselineTests.swift"]
+            exclude: ["BaselineTests.swift", "UploadQueueCoordinatorTests.swift"]
         )
     ]
 )

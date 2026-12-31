@@ -1076,6 +1076,143 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ShareAccessLog'
+    StorageScanJob:
+      type: object
+      required: [id, endpoint_id, status, scanned_objects, skipped_existing, adopted_assets, linked_replicas, paired_live_photos, queued_derivatives, failed_count, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        endpoint_id:
+          type: string
+          format: uuid
+        endpoint_name:
+          type: string
+        prefix:
+          type: string
+        upload_source:
+          type: string
+        flatten_camera_dirs:
+          type: boolean
+        trigger_replication:
+          type: boolean
+        offload_compute:
+          type: boolean
+        status:
+          type: string
+        scanned_objects:
+          type: integer
+        skipped_existing:
+          type: integer
+        adopted_assets:
+          type: integer
+        linked_replicas:
+          type: integer
+        paired_live_photos:
+          type: integer
+        queued_derivatives:
+          type: integer
+        failed_count:
+          type: integer
+        summary:
+          type: string
+        error_message:
+          type: string
+          nullable: true
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    AgentNode:
+      type: object
+      required: [id, name, status, processed_count, error_count, last_heartbeat_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        hostname:
+          type: string
+        version:
+          type: string
+        capabilities:
+          type: object
+          additionalProperties: true
+        status:
+          type: string
+        processed_count:
+          type: integer
+        error_count:
+          type: integer
+        current_task:
+          type: string
+        last_ip:
+          type: string
+        last_heartbeat_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    AgentToken:
+      type: object
+      required: [id, name, token_prefix, is_revoked, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        token_prefix:
+          type: string
+        is_revoked:
+          type: boolean
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    AgentTokenIssued:
+      type: object
+      required: [token, plaintext]
+      properties:
+        token:
+          $ref: '#/components/schemas/AgentToken'
+        plaintext:
+          type: string
+    AgentBootstrapResponse:
+      type: object
+      required: [endpoints, policies]
+      properties:
+        endpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/StorageEndpoint'
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/StoragePolicy'
+        public_edge_id:
+          type: string
+          format: uuid
+          nullable: true
+        default_policy_id:
+          type: string
+          format: uuid
+          nullable: true
 paths:
   /health:
     get:
@@ -2909,6 +3046,12 @@ paths:
       responses:
         '202':
           description: In-place storage scan job started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageScanJob'
+        '409':
+          description: A scan job is already running for this endpoint
   /storage/scan-jobs:
     get:
       tags: [Storage]
@@ -2919,6 +3062,12 @@ paths:
       responses:
         '200':
           description: Recent in-place storage scan jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StorageScanJob'
   /agents:
     get:
       tags: [Storage]
@@ -2929,6 +3078,12 @@ paths:
       responses:
         '200':
           description: Registered direct-storage agent nodes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AgentNode'
   /agents/tokens:
     get:
       tags: [Storage]
@@ -2939,6 +3094,12 @@ paths:
       responses:
         '200':
           description: List issued agent machine tokens
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AgentToken'
     post:
       tags: [Storage]
       operationId: createAgentToken
@@ -2958,6 +3119,10 @@ paths:
       responses:
         '201':
           description: Created agent machine token (plaintext returned once)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentTokenIssued'
   /agents/tokens/{tokenId}:
     delete:
       tags: [Storage]
@@ -2984,6 +3149,10 @@ paths:
       responses:
         '200':
           description: Full storage endpoints and policies for direct-storage agent access
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentBootstrapResponse'
   /agent/heartbeat:
     post:
       tags: [Storage]
@@ -2993,6 +3162,10 @@ paths:
       responses:
         '200':
           description: Agent heartbeat acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentNode'
   /agent/precheck:
     post:
       tags: [Storage]

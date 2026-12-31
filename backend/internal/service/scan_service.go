@@ -301,29 +301,7 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 		if !job.OffloadCompute && s.media != nil {
 			if isVideo {
 				if vm, verr := s.media.InspectVideo(ctx, tmpPath); verr == nil && vm != nil {
-					asset.Width, asset.Height = vm.Width, vm.Height
-					if vm.DurationMS > 0 {
-						d := vm.DurationMS
-						asset.DurationMS = &d
-					}
-					if vm.VideoCodec != "" {
-						vc := vm.VideoCodec
-						asset.VideoCodec = &vc
-					}
-					if vm.FPS > 0 {
-						fps := vm.FPS
-						asset.FPS = &fps
-					}
-					if vm.MimeType != "" {
-						asset.MimeType = vm.MimeType
-					}
-					asset.CapturedAt = vm.CapturedAt
-					asset.CameraMake = vm.CameraMake
-					asset.CameraModel = vm.CameraModel
-					asset.LiveContentID = vm.LiveContentID
-					if vm.RawMetadata != nil {
-						asset.ExifRaw = vm.RawMetadata
-					}
+					ApplyVideoMetadata(&asset, vm)
 				}
 				if pb, pw, ph, perr := s.media.ExtractVideoPoster(ctx, tmpPath); perr == nil && len(pb) > 0 {
 					if asset.Width == 0 {
@@ -337,25 +315,7 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 				}
 			} else if photoData, rerr := os.ReadFile(tmpPath); rerr == nil {
 				if pm, perr := s.media.InspectPhoto(ctx, photoData, filePart); perr == nil && pm != nil {
-					asset.Width, asset.Height = pm.Width, pm.Height
-					if pm.MimeType != "" {
-						asset.MimeType = pm.MimeType
-					}
-					asset.CapturedAt = pm.CapturedAt
-					asset.CameraMake = pm.CameraMake
-					asset.CameraModel = pm.CameraModel
-					asset.LensModel = pm.LensModel
-					asset.FocalLengthMM = pm.FocalLengthMM
-					asset.Aperture = pm.Aperture
-					asset.ShutterSpeed = pm.ShutterSpeed
-					asset.ShutterSeconds = pm.ShutterSeconds
-					asset.ISO = pm.ISO
-					asset.GPSLat = pm.GPSLat
-					asset.GPSLon = pm.GPSLon
-					asset.LiveContentID = pm.LiveContentID
-					if pm.ExifRaw != nil {
-						asset.ExifRaw = pm.ExifRaw
-					}
+					ApplyPhotoMetadata(&asset, pm)
 				}
 				if dr, derr := s.media.GenerateDerivatives(ctx, photoData, domain.DerivativeOptions{ThumbMaxEdge: 600, PreviewMaxEdge: 2048}); derr == nil && dr != nil {
 					thumbBytes, previewBytes = dr.ThumbWebP, dr.PreviewWebP
