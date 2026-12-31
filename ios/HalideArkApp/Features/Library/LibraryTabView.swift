@@ -171,7 +171,11 @@ final class LibraryViewModel {
     }
 
     func loadMoreIfNeeded(for item: MasonryGridItem) async {
-        guard let last = assets.last, last.id == item.id else { return }
+        guard hasMore, !isLoading, !isLoadingMore else { return }
+        let thresholdIndex = max(0, assets.count - 6)
+        guard let index = assets.firstIndex(where: { $0.id == item.id }), index >= thresholdIndex else {
+            return
+        }
         await loadAssets(reset: false)
     }
 
@@ -350,6 +354,8 @@ public struct LibraryTabView: View {
                     viewModel.filter = updated
                     Task { await viewModel.loadAssets(reset: true) }
                 }
+                .preferredColorScheme(session.appearance.colorScheme)
+                .monospacedDigit()
             }
             .sheet(isPresented: $showCreateFolderSheet) {
                 CreateFolderSheetView(
@@ -358,6 +364,8 @@ public struct LibraryTabView: View {
                     _ = try await viewModel.createFolder(path: path)
                     session.showBanner("已创建目录 \(path)")
                 }
+                .preferredColorScheme(session.appearance.colorScheme)
+                .monospacedDigit()
             }
             .sheet(isPresented: $showBatchTagSheet) {
                 BatchTagSheetView(
@@ -369,6 +377,8 @@ public struct LibraryTabView: View {
                     viewModel.exitSelectionMode()
                     session.showBanner("已更新 \(count) 项素材标签")
                 }
+                .preferredColorScheme(session.appearance.colorScheme)
+                .monospacedDigit()
             }
             .sheet(item: $shareTarget) { target in
                 ShareConfigSheetView(
@@ -380,6 +390,8 @@ public struct LibraryTabView: View {
                         viewModel.exitSelectionMode()
                     }
                 }
+                .preferredColorScheme(session.appearance.colorScheme)
+                .monospacedDigit()
             }
             .fullScreenCover(item: $viewerPresentation) { presentation in
                 DarkroomViewerView(

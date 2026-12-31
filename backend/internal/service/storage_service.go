@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"luminavault/backend/internal/domain"
@@ -78,14 +79,40 @@ type HealInput struct {
 // StorageService manages storage endpoints, routing policies, async replication callbacks,
 // dual-layer scrubbing, and cross-replica healing.
 type StorageService struct {
-	store    Store
-	build    domain.DriverBuilder
-	scrubber domain.Scrubber
+	store     Store
+	build     domain.DriverBuilder
+	scrubber  domain.Scrubber
+	jobMu     sync.Mutex
+	activeJob map[string]bool
 }
 
 // NewStorageService constructs a StorageService.
 func NewStorageService(store Store, build domain.DriverBuilder, scrubber domain.Scrubber) *StorageService {
-	return &StorageService{store: store, build: build, scrubber: scrubber}
+	return &StorageService{
+		store:     store,
+		build:     build,
+		scrubber:  scrubber,
+		activeJob: make(map[string]bool),
+	}
+}
+
+func (s *StorageService) acquireEndpointJob(scope string) bool {
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	if s.activeJob == nil {
+		s.activeJob = make(map[string]bool)
+	}
+	if s.activeJob[scope] {
+		return false
+	}
+	s.activeJob[scope] = true
+	return true
+}
+
+func (s *StorageService) releaseEndpointJob(scope string) {
+	s.jobMu.Lock()
+	delete(s.activeJob, scope)
+	s.jobMu.Unlock()
 }
 
 // ListEndpoints returns all storage endpoints with secret configuration fields masked.
@@ -298,10 +325,17 @@ func (s *StorageService) HandleReplicationCallback(ctx context.Context, task dom
 	return s.store.UpdateReplicaStatusByKey(ctx, task.AssetID, task.TargetEndpoint.ID, task.ComponentType, status, actualSize, errMsg)
 }
 
-// TriggerScrub creates a scrub job and executes it asynchronously.
+// TriggerScrub creates a scrub job and executes it asynchronously with per-endpoint conflict protection.
 func (s *StorageService) TriggerScrub(ctx context.Context, in ScrubTriggerInput) (*domain.ScrubJob, error) {
 	if in.JobType != domain.ScrubJobLightMetadata && in.JobType != domain.ScrubJobDeepBlake3 {
 		return nil, fmt.Errorf("%w: unsupported scrub job type", domain.ErrBadRequest)
+	}
+	scope := "scrub:all"
+	if in.EndpointID != nil && *in.EndpointID != "" {
+		scope = "scrub:" + *in.EndpointID
+	}
+	if !s.acquireEndpointJob(scope) {
+		return nil, fmt.Errorf("%w: a scrub job is already running for this target", domain.ErrConflict)
 	}
 	rate := in.SampleRate
 	if rate <= 0 || rate > 1 {
@@ -315,9 +349,13 @@ func (s *StorageService) TriggerScrub(ctx context.Context, in ScrubTriggerInput)
 		Summary:    "Queued for execution.",
 	})
 	if err != nil {
+		s.releaseEndpointJob(scope)
 		return nil, err
 	}
-	go s.runScrubJob(context.WithoutCancel(ctx), *job)
+	go func() {
+		defer s.releaseEndpointJob(scope)
+		s.runScrubJob(context.WithoutCancel(ctx), *job)
+	}()
 	return job, nil
 }
 

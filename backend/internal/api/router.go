@@ -57,7 +57,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		cfg:        cfg,
 		svc:        svc,
 		tokens:     deps.Service.Tokens,
-		authMW:     &auth.Middleware{Tokens: deps.Service.Tokens},
+		authMW:     &auth.Middleware{Tokens: deps.Service.Tokens, AllowedOrigins: cfg.PublicCORSOrigins},
 		version:    version,
 		healthPing: pingFn,
 	}

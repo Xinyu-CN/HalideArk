@@ -86,18 +86,27 @@ export function mediaTypeLabel(type: MediaType): string {
   }
 }
 
+const MAX_THUMBHASH_CACHE = 1000;
 const hashCache = new Map<string, string>();
 
 export function decodeThumbHashToDataURL(thumbhash: string | null | undefined): string | undefined {
   if (!thumbhash) return undefined;
   const cached = hashCache.get(thumbhash);
-  if (cached) return cached;
+  if (cached) {
+    hashCache.delete(thumbhash);
+    hashCache.set(thumbhash, cached);
+    return cached;
+  }
   try {
     const normalized = thumbhash.replace(/-/g, "+").replace(/_/g, "/");
     const binary = atob(normalized);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
     const url = thumbHashToDataURL(bytes);
+    if (hashCache.size >= MAX_THUMBHASH_CACHE) {
+      const oldest = hashCache.keys().next().value;
+      if (oldest !== undefined) hashCache.delete(oldest);
+    }
     hashCache.set(thumbhash, url);
     return url;
   } catch {

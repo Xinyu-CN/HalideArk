@@ -192,6 +192,8 @@ public struct StorageTabView: View {
             }
             .sheet(isPresented: $showSettingsSheet) {
                 SettingsSheetView(session: session, user: user)
+                    .preferredColorScheme(session.appearance.colorScheme)
+                    .monospacedDigit()
             }
         }
         .task {
@@ -253,7 +255,7 @@ public struct StorageTabView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 Circle()
-                    .fill(NoirPalette.endpointHealthColor(for: ep.status))
+                    .fill(NoirPalette.endpointHealthColor(for: ep.status, scheme: scheme))
                     .frame(width: 8, height: 8)
 
                 Text(ep.name)

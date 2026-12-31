@@ -73,9 +73,28 @@ func TestDiskLRUEvictionAndPersistence(t *testing.T) {
 	if err := c.Put("b", blob('b'), "image/jpeg"); err != nil {
 		t.Fatal(err)
 	}
-	// Touch a so b becomes the eviction candidate.
-	if _, _, ok := c.Get("a"); !ok {
+	// Touch a so b becomes the eviction candidate and verify Open preserves mtime (for HTTP 304).
+	entry, ok := c.Open("a")
+	if !ok {
 		t.Fatal("expected a to be cached")
+	}
+	infoBefore, err := entry.File.Stat()
+	_ = entry.File.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	entry2, ok := c.Open("a")
+	if !ok {
+		t.Fatal("expected a to remain cached")
+	}
+	infoAfter, err := entry2.File.Stat()
+	_ = entry2.File.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !infoBefore.ModTime().Equal(infoAfter.ModTime()) {
+		t.Fatalf("DiskLRU.Open mutated ModTime: before=%v after=%v", infoBefore.ModTime(), infoAfter.ModTime())
 	}
 	if err := c.Put("c", blob('c'), "image/webp"); err != nil {
 		t.Fatal(err)

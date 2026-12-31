@@ -76,6 +76,11 @@ func scanAssets(rows pgx.Rows) ([]domain.Asset, error) {
 	return out, nil
 }
 
+func escapeLikePattern(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.TrimSpace(q)) + "%"
+}
+
 func (s *Store) hydrateAssets(ctx context.Context, assets []domain.Asset) error {
 	if len(assets) == 0 {
 		return nil
@@ -577,16 +582,16 @@ func (s *Store) ListAssets(ctx context.Context, filter domain.AssetFilter) ([]do
 		`, tp, cp))
 	}
 	if filter.Query != nil && strings.TrimSpace(*filter.Query) != "" {
-		pat := "%" + strings.TrimSpace(*filter.Query) + "%"
+		pat := escapeLikePattern(*filter.Query)
 		p := add(pat)
 		conds = append(conds, fmt.Sprintf(`(
-			a.original_filename ILIKE %s OR
-			a.title ILIKE %s OR
-			a.description ILIKE %s OR
-			COALESCE(a.camera_model, '') ILIKE %s OR
-			COALESCE(a.lens_model, '') ILIKE %s OR
-			a.upload_source ILIKE %s OR
-			a.exif_raw::text ILIKE %s
+			a.original_filename ILIKE %s ESCAPE '\' OR
+			a.title ILIKE %s ESCAPE '\' OR
+			a.description ILIKE %s ESCAPE '\' OR
+			COALESCE(a.camera_model, '') ILIKE %s ESCAPE '\' OR
+			COALESCE(a.lens_model, '') ILIKE %s ESCAPE '\' OR
+			a.upload_source ILIKE %s ESCAPE '\' OR
+			a.exif_raw::text ILIKE %s ESCAPE '\'
 		)`, p, p, p, p, p, p, p))
 	}
 	whereSQL := " WHERE " + strings.Join(conds, " AND ")
@@ -745,4 +750,42 @@ func (s *Store) FindPublicAlbumForAsset(ctx context.Context, assetID string, alb
 		return nil, err
 	}
 	return al, nil
+}
+
+// FindPublicAlbumsForAssets batch-resolves the highest-priority public album for each asset ID.
+func (s *Store) FindPublicAlbumsForAssets(ctx context.Context, assetIDs []string) (map[string]domain.Album, error) {
+	out := make(map[string]domain.Album, len(assetIDs))
+	ids := normalizeUUIDSlice(assetIDs)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (ai.asset_id)
+			ai.asset_id::text,
+			al.id::text, al.slug, al.title, al.description, al.cover_asset_id::text,
+			al.is_public, al.allow_original, al.enable_visible_watermark, al.watermark_text,
+			al.sort_order, 0 AS asset_count, al.created_at, al.updated_at
+		FROM album_items ai
+		JOIN albums al ON al.id = ai.album_id
+		WHERE al.is_public = TRUE AND ai.asset_id = ANY($1::uuid[])
+		ORDER BY ai.asset_id, al.allow_original DESC, al.sort_order ASC
+	`, ids)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var assetID string
+		var al domain.Album
+		if err := rows.Scan(
+			&assetID,
+			&al.ID, &al.Slug, &al.Title, &al.Description, &al.CoverAssetID,
+			&al.IsPublic, &al.AllowOriginal, &al.EnableVisibleWatermark, &al.WatermarkText,
+			&al.SortOrder, &al.AssetCount, &al.CreatedAt, &al.UpdatedAt,
+		); err != nil {
+			return nil, mapPGError(err)
+		}
+		out[assetID] = al
+	}
+	return out, mapPGError(rows.Err())
 }

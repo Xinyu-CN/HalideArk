@@ -213,7 +213,7 @@ export function AlbumsDialog({
         <div className="grid grid-cols-1 gap-6 md:grid-cols-[1.1fr_1fr]">
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted-foreground">相册列表 ({albums.length})</span>
+              <span className="text-xs font-medium tabular-nums text-muted-foreground">相册列表 ({albums.length})</span>
               <Button size="sm" variant="outline" onClick={() => { setForm(EMPTY_FORM); setActiveAlbumId(null); setAlbumAssets([]); }}>
                 <Plus className="size-3.5" />
                 新建
@@ -257,7 +257,7 @@ export function AlbumsDialog({
                           <Button
                             size="sm"
                             variant="outline"
-                            className="ml-auto h-6 px-2 text-[11px]"
+                            className="ml-auto h-6 px-2 text-[11px] tabular-nums"
                             onClick={() => handleAddSelected(album.id)}
                           >
                             加入选中 ({selectedAssetIds.length})
@@ -272,7 +272,7 @@ export function AlbumsDialog({
 
             {activeAlbumId && (
               <div className="flex flex-col gap-2">
-                <span className="text-xs font-medium text-muted-foreground">
+                <span className="text-xs font-medium tabular-nums text-muted-foreground">
                   相册内资源 ({albumAssets.length})
                 </span>
                 <ScrollArea className="h-36 rounded-md border p-2">

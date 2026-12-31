@@ -113,11 +113,43 @@ func (s *MediaDeliveryService) computeStreamHMAC(assetID string, component domai
 	if s.cfg == nil || s.cfg.JWTSecret == "" || assetID == "" {
 		return nil, false
 	}
+	// Derive a domain-separated subkey so signed media URLs never reuse the raw JWT key.
+	kdf := hmac.New(sha256.New, []byte(s.cfg.JWTSecret))
+	_, _ = kdf.Write([]byte("halideark-stream-hmac-v1"))
+	streamKey := kdf.Sum(nil)
+
 	component, variant = normalizeSignedStreamTarget(component, variant)
 	payload := fmt.Sprintf("%s|%s|%s|%t|%d", assetID, component, variant, download, expUnix)
-	mac := hmac.New(sha256.New, []byte(s.cfg.JWTSecret))
+	mac := hmac.New(sha256.New, streamKey)
 	_, _ = mac.Write([]byte(payload))
 	return mac.Sum(nil), true
+}
+
+func formatContentDisposition(filename string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 {
+			return -1
+		}
+		return r
+	}, filename)
+	if clean == "" {
+		clean = "download"
+	}
+	var ascii strings.Builder
+	for i := 0; i < len(clean); i++ {
+		c := clean[i]
+		if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' && c != ';' {
+			ascii.WriteByte(c)
+		} else {
+			ascii.WriteByte('_')
+		}
+	}
+	fallback := strings.TrimSpace(ascii.String())
+	if fallback == "" {
+		fallback = "download"
+	}
+	encoded := url.PathEscape(clean)
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, fallback, encoded)
 }
 
 // MintSignedStreamURL creates a short-lived HMAC-SHA256 signed media stream URL suitable for
@@ -379,7 +411,7 @@ func (s *MediaDeliveryService) ServeShareMedia(ctx context.Context, w http.Respo
 			w.Header().Set("Content-Type", hit.ContentType)
 			w.Header().Set("Cache-Control", "private, max-age=300")
 			if req.Download {
-				w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeDownloadName(asset.OriginalFilename, hit.ContentType)))
+				w.Header().Set("Content-Disposition", formatContentDisposition(safeDownloadName(asset.OriginalFilename, hit.ContentType)))
 			}
 			http.ServeContent(w, r, asset.OriginalFilename, hit.ModTime, hit.File)
 			return nil
@@ -441,7 +473,7 @@ func (s *MediaDeliveryService) ServeShareMedia(ctx context.Context, w http.Respo
 	w.Header().Set("Content-Type", res.contentType)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	if req.Download {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeDownloadName(asset.OriginalFilename, res.contentType)))
+		w.Header().Set("Content-Disposition", formatContentDisposition(safeDownloadName(asset.OriginalFilename, res.contentType)))
 	}
 	http.ServeContent(w, r, asset.OriginalFilename, asset.UpdatedAt, bytes.NewReader(res.data))
 	return nil
@@ -491,7 +523,7 @@ func (s *MediaDeliveryService) serveDerivative(w http.ResponseWriter, r *http.Re
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", cacheControl)
 	if download {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+		w.Header().Set("Content-Disposition", formatContentDisposition(filename))
 	}
 	http.ServeContent(w, r, filename, info.ModTime(), f)
 	return nil
@@ -557,7 +589,7 @@ func (s *MediaDeliveryService) streamOriginal(ctx context.Context, w http.Respon
 	}
 
 	if download {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+		w.Header().Set("Content-Disposition", formatContentDisposition(filename))
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", cacheControl)

@@ -80,7 +80,7 @@ interface TileProps {
   showHealth?: boolean;
 }
 
-function Tile({
+const Tile = React.memo(function Tile({
   wrapperProps,
   item,
   index,
@@ -106,20 +106,9 @@ function Tile({
   return (
     <div
       {...rest}
-      role="button"
-      tabIndex={0}
-      aria-label={item.title}
-      onClick={() => onOpen(index)}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onOpen(index);
-        }
-      }}
       className={cn(
         rest.className,
-        "group relative cursor-pointer overflow-hidden rounded-md bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group relative overflow-hidden rounded-md bg-card",
       )}
       onMouseEnter={isLive ? () => setPlaying(true) : undefined}
       onMouseLeave={isLive ? () => setPlaying(false) : undefined}
@@ -141,7 +130,14 @@ function Tile({
       }
       onTouchCancel={isLive ? clearPress : undefined}
     >
-      {children}
+      <button
+        type="button"
+        aria-label={item.title}
+        onClick={() => onOpen(index)}
+        className="block size-full cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {children}
+      </button>
       {isLive && playing && (
         <video
           src={item.liveVideoUrl ?? undefined}
@@ -228,7 +224,7 @@ function Tile({
       )}
     </div>
   );
-}
+});
 
 export function PhotoWall({
   items,
@@ -273,6 +269,10 @@ export function PhotoWall({
               alt={props.alt ?? ""}
               loading="lazy"
               draggable={false}
+              onLoad={(e) => {
+                props.onLoad?.(e);
+                e.currentTarget.style.backgroundImage = "";
+              }}
               className={cn(props.className, "rounded-md")}
               style={{
                 ...props.style,

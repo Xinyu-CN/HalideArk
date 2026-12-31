@@ -929,17 +929,32 @@ public struct UploadBatchOptions: Sendable, Equatable {
 // MARK: - JSON Coding Helpers
 
 public enum HalideJSON {
+    nonisolated(unsafe) private static let fractionalISO = { () -> ISO8601DateFormatter in
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt
+    }()
+
+    nonisolated(unsafe) private static let basicISO = { () -> ISO8601DateFormatter in
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        return fmt
+    }()
+
+    private static let isoLock = NSLock()
+
+    static func parseISO8601(_ str: String) -> Date? {
+        isoLock.withLock {
+            fractionalISO.date(from: str) ?? basicISO.date(from: str)
+        }
+    }
+
     public static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { dec in
             let container = try dec.singleValueContainer()
             let str = try container.decode(String.self)
-            let frac = ISO8601DateFormatter()
-            frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = frac.date(from: str) { return d }
-            let basic = ISO8601DateFormatter()
-            basic.formatOptions = [.withInternetDateTime]
-            if let d = basic.date(from: str) { return d }
+            if let d = parseISO8601(str) { return d }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(str)")
         }
         return decoder

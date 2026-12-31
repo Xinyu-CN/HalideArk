@@ -157,6 +157,10 @@ func (s *ShareAlbumService) RemoveAlbumItems(ctx context.Context, albumID string
 	return s.store.RemoveAlbumItems(ctx, albumID, assetIDs)
 }
 
+type batchPublicAlbumStore interface {
+	FindPublicAlbumsForAssets(ctx context.Context, assetIDs []string) (map[string]domain.Album, error)
+}
+
 // GetPublicGallery returns public albums and safe projected public assets.
 func (s *ShareAlbumService) GetPublicGallery(ctx context.Context, mediaType *domain.MediaType, page, pageSize int) ([]domain.Album, []domain.PublicAsset, int, error) {
 	albums, err := s.store.ListAlbums(ctx, true)
@@ -167,11 +171,26 @@ func (s *ShareAlbumService) GetPublicGallery(ctx context.Context, mediaType *dom
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	var batchAlbums map[string]domain.Album
+	if bs, ok := s.store.(batchPublicAlbumStore); ok && len(assets) > 0 {
+		ids := make([]string, len(assets))
+		for i, a := range assets {
+			ids[i] = a.ID
+		}
+		if res, berr := bs.FindPublicAlbumsForAssets(ctx, ids); berr == nil {
+			batchAlbums = res
+		}
+	}
 	projected := make([]domain.PublicAsset, 0, len(assets))
 	for _, a := range assets {
 		allowOrig := false
 		albumSlug := ""
-		if al, err := s.store.FindPublicAlbumForAsset(ctx, a.ID, ""); err == nil && al != nil {
+		if batchAlbums != nil {
+			if al, ok := batchAlbums[a.ID]; ok {
+				allowOrig = al.AllowOriginal
+				albumSlug = al.Slug
+			}
+		} else if al, err := s.store.FindPublicAlbumForAsset(ctx, a.ID, ""); err == nil && al != nil {
 			allowOrig = al.AllowOriginal
 			albumSlug = al.Slug
 		}

@@ -260,7 +260,7 @@ export function StorageScanAgentsSection({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <CardTitle className="truncate text-sm">{node.name}</CardTitle>
-                      <CardDescription className="text-xs">
+                      <CardDescription className="text-xs tabular-nums">
                         {node.hostname || "unknown"} · v{node.version || "1.0.0"} · {node.last_ip || "-"}
                       </CardDescription>
                     </div>
@@ -304,7 +304,7 @@ export function StorageScanAgentsSection({
                     <TableCell className="text-xs font-medium">{tok.name}</TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">{tok.token_prefix}...</TableCell>
                     <TableCell>
-                      <Badge variant={tok.is_revoked ? "anomaly" : "healthy"}>
+                      <Badge variant={tok.is_revoked ? "outline" : "default"}>
                         {tok.is_revoked ? "已吊销" : "有效"}
                       </Badge>
                     </TableCell>

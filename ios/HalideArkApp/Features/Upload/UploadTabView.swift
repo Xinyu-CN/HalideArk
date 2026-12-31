@@ -417,6 +417,8 @@ public struct UploadTabView: View {
                         try await viewModel.createFolder(path: path)
                     }
                 )
+                .preferredColorScheme(session.appearance.colorScheme)
+                .monospacedDigit()
             }
             .onChange(of: pickedItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
@@ -767,7 +769,7 @@ public struct UploadTabView: View {
                                         Image(systemName: checked ? "checkmark.square.fill" : "square")
                                             .foregroundStyle(checked ? NoirPalette.text(scheme) : NoirPalette.muted(scheme))
                                         Circle()
-                                            .fill(NoirPalette.endpointHealthColor(for: ep.status))
+                                            .fill(NoirPalette.endpointHealthColor(for: ep.status, scheme: scheme))
                                             .frame(width: 7, height: 7)
                                         Text(ep.name)
                                             .monospacedDigit()

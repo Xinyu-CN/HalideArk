@@ -2,10 +2,14 @@ package auth
 
 import (
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"luminavault/backend/internal/domain"
 )
 
 func TestPasswordHashVerify(t *testing.T) {
@@ -18,6 +22,12 @@ func TestPasswordHashVerify(t *testing.T) {
 	}
 	if VerifyPassword(hash, "wrong") || VerifyPassword("", "x") {
 		t.Fatal("expected wrong password to fail")
+	}
+	if _, err := HashPassword(""); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("empty password must return ErrBadRequest, got %v", err)
+	}
+	if _, err := HashPassword(strings.Repeat("a", 73)); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf(">72 byte password must return ErrBadRequest, got %v", err)
 	}
 }
 
@@ -40,7 +50,7 @@ func TestTokenRoundTrip(t *testing.T) {
 		t.Fatalf("refresh parse: %v %+v", err, rc)
 	}
 	for _, id := range []string{c.ID, rc.ID} {
-		if _, err := hex.DecodeString(id); err != nil || len(id) != 16 {
+		if _, err := hex.DecodeString(id); err != nil || len(id) != 32 {
 			t.Fatalf("invalid token ID %q", id)
 		}
 	}
@@ -128,6 +138,48 @@ func TestDualModeExtraction(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("bearer must take precedence over cookie: got %d", rec.Code)
+	}
+
+	// Mutating cookie-authenticated requests must pass same-origin CSRF checks.
+	req = httptest.NewRequest(http.MethodPost, "http://gallery.local/api/v1/folders", nil)
+	req.Host = "gallery.local"
+	req.AddCookie(&http.Cookie{Name: AccessCookie, Value: token})
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin cookie POST must return 403, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "http://gallery.local/api/v1/folders", nil)
+	req.Host = "gallery.local"
+	req.AddCookie(&http.Cookie{Name: AccessCookie, Value: token})
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site Sec-Fetch-Site cookie POST must return 403, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "http://gallery.local/api/v1/folders", nil)
+	req.Host = "gallery.local"
+	req.AddCookie(&http.Cookie{Name: AccessCookie, Value: token})
+	req.Header.Set("Origin", "http://gallery.local")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("same-origin cookie POST must succeed, got %d", rec.Code)
+	}
+
+	// Bearer-authenticated requests are unaffected by Origin/Sec-Fetch-Site.
+	req = httptest.NewRequest(http.MethodPost, "http://gallery.local/api/v1/folders", nil)
+	req.Host = "gallery.local"
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("bearer POST must bypass cookie CSRF check, got %d", rec.Code)
 	}
 }
 

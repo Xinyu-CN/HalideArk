@@ -69,8 +69,10 @@ final class GalleryViewModel {
         await load(reset: true)
     }
 
-    func loadMoreIfNeeded(for item: MasonryGridItem) async {
-        guard let last = assets.last, last.id == item.id else { return }
+    public func loadMoreIfNeeded(for item: MasonryGridItem) async {
+        guard assets.count < total else { return }
+        let thresholdIndex = max(0, assets.count - 6)
+        guard let idx = assets.firstIndex(where: { $0.id == item.id }), idx >= thresholdIndex else { return }
         await load(reset: false)
     }
 }

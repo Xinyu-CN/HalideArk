@@ -5,6 +5,11 @@ struct HalideArkApp: App {
     @State private var session: AppSessionViewModel
 
     init() {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            let dependencies = AppDependencies.previewStub
+            _session = State(initialValue: AppSessionViewModel(dependencies: dependencies))
+            return
+        }
         let keychain = KeychainStore()
         let api = HalideArkAPIClient(keychain: keychain)
         let thumbCache = ThumbnailDiskCache()

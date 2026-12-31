@@ -43,6 +43,7 @@ function CommandPalette({
   filter = true,
 }: CommandPaletteProps) {
   const [active, setActive] = React.useState(0);
+  const itemRefs = React.useRef<(HTMLButtonElement | null)[]>([]);
   const visible = React.useMemo(() => {
     if (!filter || !value.trim()) return entries;
     const needle = value.trim().toLowerCase();
@@ -52,6 +53,10 @@ function CommandPalette({
   React.useEffect(() => {
     setActive(0);
   }, [value, entries.length]);
+
+  React.useEffect(() => {
+    itemRefs.current[active]?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   const run = (entry: CommandEntry | undefined) => {
     if (!entry) return;
@@ -101,6 +106,9 @@ function CommandPalette({
               <React.Fragment key={entry.id}>
                 {showGroup && <div className="px-2 py-1.5 text-xs text-muted-foreground">{entry.group}</div>}
                 <button
+                  ref={(el) => {
+                    itemRefs.current[index] = el;
+                  }}
                   type="button"
                   role="option"
                   aria-selected={index === active}

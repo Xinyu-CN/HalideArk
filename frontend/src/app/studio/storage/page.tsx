@@ -278,7 +278,9 @@ export default function StorageCenterPage() {
       is_public_edge: epForm.is_public_edge,
       is_default_write: epForm.is_default_write,
       is_enabled: epForm.is_enabled,
-      read_priority: Number(epForm.read_priority) || 100,
+      read_priority: Number.isFinite(Number(epForm.read_priority))
+        ? Number(epForm.read_priority)
+        : 100,
     };
     try {
       if (epForm.id) {
@@ -407,10 +409,13 @@ export default function StorageCenterPage() {
   };
 
   const togglePolicyId = (field: "sync_endpoint_ids" | "async_endpoint_ids", id: string) => {
+    const otherField = field === "sync_endpoint_ids" ? "async_endpoint_ids" : "sync_endpoint_ids";
     setPolForm((prev) => {
       const list = prev[field];
-      const next = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-      return { ...prev, [field]: next };
+      const adding = !list.includes(id);
+      const next = adding ? [...list, id] : list.filter((x) => x !== id);
+      const nextOther = adding ? prev[otherField].filter((x) => x !== id) : prev[otherField];
+      return { ...prev, [field]: next, [otherField]: nextOther };
     });
   };
 

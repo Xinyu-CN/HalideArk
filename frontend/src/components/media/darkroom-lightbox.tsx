@@ -95,25 +95,27 @@ export function DarkroomLightbox({ items, openIndex, onClose, variantToggle }: D
   const currentRef = React.useRef(0);
   const closeRef = React.useRef(onClose);
   closeRef.current = onClose;
+  const itemsRef = React.useRef(items);
+  itemsRef.current = items;
   const isOpen = openIndex !== null;
   const startRef = React.useRef(0);
   if (openIndex !== null) startRef.current = openIndex;
-  const sessionRef = React.useRef(false);
+
+  // Effect 1: create/destroy PhotoSwipe only when open state or item count/order changes.
+  const slideIDsKey = React.useMemo(() => items.map((i) => i.id).join(","), [items]);
 
   React.useEffect(() => {
-    if (!isOpen || items.length === 0) {
-      sessionRef.current = false;
+    if (!isOpen || itemsRef.current.length === 0) {
       return;
     }
-    const resume = sessionRef.current;
-    sessionRef.current = true;
-    const startAt = Math.min(Math.max(resume ? currentRef.current : startRef.current, 0), items.length - 1);
+    const list = itemsRef.current;
+    const startAt = Math.min(Math.max(startRef.current, 0), list.length - 1);
     currentRef.current = startAt;
     setCurrent(startAt);
     setLivePlaying(false);
 
     const pswp = new PhotoSwipe({
-      dataSource: items.map(toSlide),
+      dataSource: list.map(toSlide),
       index: startAt,
       bgOpacity: 1,
       counter: false,
@@ -132,6 +134,14 @@ export function DarkroomLightbox({ items, openIndex, onClose, variantToggle }: D
     pswpRef.current = pswp;
     let destroyedByEffect = false;
 
+    const unloadVideos = () => {
+      pswp.element?.querySelectorAll("video").forEach((v) => {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      });
+    };
+
     pswp.on("change", () => {
       currentRef.current = pswp.currIndex;
       setCurrent(pswp.currIndex);
@@ -139,6 +149,7 @@ export function DarkroomLightbox({ items, openIndex, onClose, variantToggle }: D
       pswp.element?.querySelectorAll("video").forEach((v) => v.pause());
     });
     pswp.on("destroy", () => {
+      unloadVideos();
       pswpRef.current = null;
       if (!destroyedByEffect) closeRef.current();
     });
@@ -146,8 +157,32 @@ export function DarkroomLightbox({ items, openIndex, onClose, variantToggle }: D
 
     return () => {
       destroyedByEffect = true;
+      unloadVideos();
       if (pswpRef.current === pswp) pswp.destroy();
     };
+  }, [isOpen, slideIDsKey]);
+
+  // Effect 2: swap image src in place when toggling 2K preview <-> original without destroying zoom/pan.
+  React.useEffect(() => {
+    const pswp = pswpRef.current;
+    if (!isOpen || !pswp) return;
+    const slides = items.map(toSlide);
+    pswp.options.dataSource = slides;
+    const curr = pswp.currSlide;
+    const nextItem = items[pswp.currIndex];
+    if (curr && nextItem && nextItem.mediaType !== "VIDEO") {
+      curr.data.src = nextItem.imageUrl;
+      const imgEl = curr.content?.element as HTMLImageElement | undefined;
+      if (imgEl && imgEl.src !== nextItem.imageUrl) {
+        const loader = new Image();
+        loader.onload = () => {
+          if (pswpRef.current === pswp && pswp.currSlide === curr && imgEl.isConnected) {
+            imgEl.src = nextItem.imageUrl;
+          }
+        };
+        loader.src = nextItem.imageUrl;
+      }
+    }
   }, [isOpen, items]);
 
   const item = isOpen ? items[current] : undefined;

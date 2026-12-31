@@ -42,19 +42,19 @@ func run() error {
 		slog.Warn("JWT_SECRET not configured; generated ephemeral secret for this process")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := repo.OpenPool(ctx, cfg.DatabaseURL)
+	pool, err := repo.OpenPoolWithMaxConns(sigCtx, cfg.DatabaseURL, cfg.DBMaxConns)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 
-	if err := repo.RunMigrations(ctx, pool, cfg.SchemaSQLPath); err != nil {
+	if err := repo.RunMigrations(sigCtx, pool, cfg.SchemaSQLPath); err != nil {
 		return err
 	}
-	if err := repo.Bootstrap(ctx, pool, repo.BootstrapOptions{
+	if err := repo.Bootstrap(sigCtx, pool, repo.BootstrapOptions{
 		AdminUsername:    cfg.AdminUsername,
 		AdminPassword:    cfg.AdminPassword,
 		LocalStorageRoot: cfg.LocalStorageRoot,
@@ -72,6 +72,9 @@ func run() error {
 	}
 
 	store := repo.NewStore(pool)
+	if err := store.FailStaleRunningJobs(sigCtx); err != nil {
+		slog.Warn("failed to mark stale running jobs", "err", err)
+	}
 	tokens := auth.NewManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	storage.SetTempDir(cfg.UploadTmpDir)
 	driverBuilder := storage.NewCachedDriverBuilder(storage.NewDriver)
@@ -104,15 +107,17 @@ func run() error {
 		Scrubber:        scrubber.New(driverBuilder).WithTempDir(cfg.UploadTmpDir),
 	}
 	services = service.NewServices(svcDeps)
-	replicator.Start(ctx)
-	defer replicator.Stop()
-	services.Storage.StartLightScrubScheduler(ctx, cfg.ScrubLightInterval)
-	services.Upload.StartSessionReaper(ctx, 15*time.Minute)
+
+	bgCtx, cancelBG := context.WithCancel(context.Background())
+	replicator.Start(bgCtx)
+	services.Storage.StartLightScrubScheduler(bgCtx, cfg.ScrubLightInterval)
+	services.Upload.StartSessionReaper(bgCtx, 15*time.Minute)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           api.NewRouter(api.Dependencies{Service: svcDeps, Services: services, Version: api.DefaultAPIVersion}),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
@@ -125,11 +130,17 @@ func run() error {
 	}()
 
 	select {
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	case <-sigCtx.Done():
+		// Drain active HTTP requests before stopping background workers and closing the DB pool.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdownCtx)
+		httpErr := srv.Shutdown(shutdownCtx)
+		cancelBG()
+		replicator.Stop()
+		return httpErr
 	case err := <-errCh:
+		cancelBG()
+		replicator.Stop()
 		return err
 	}
 }

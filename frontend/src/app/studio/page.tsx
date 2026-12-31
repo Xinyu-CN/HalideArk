@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   ChevronLeft,
@@ -56,14 +57,22 @@ import {
 } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { DarkroomLightbox } from "@/components/media/darkroom-lightbox";
 import { PhotoWall } from "@/components/media/photo-wall";
 import { AlbumsDialog } from "@/components/studio/albums-dialog";
 import { AssetInspector } from "@/components/studio/asset-inspector";
 import { FolderTree, flattenFolders } from "@/components/studio/folder-tree";
 import { SharesDialog, type SharePreset } from "@/components/studio/shares-dialog";
 import { StudioShell } from "@/components/studio/studio-shell";
-import { UploadSheet } from "@/components/studio/upload-sheet";
+
+const DarkroomLightbox = dynamic(
+  () => import("@/components/media/darkroom-lightbox").then((m) => m.DarkroomLightbox),
+  { ssr: false },
+);
+
+const UploadSheet = dynamic(
+  () => import("@/components/studio/upload-sheet").then((m) => m.UploadSheet),
+  { ssr: false },
+);
 import { api, ApiError, isAbortError } from "@/lib/api/client";
 import type {
   Album,
@@ -375,12 +384,28 @@ export default function StudioWorkbenchPage() {
     }
   }, [loading, page, totalPages]);
 
-  const toggleSelect = React.useCallback((id: string) => {
+  const lastSelectedIdRef = React.useRef<string | null>(null);
+
+  const toggleSelect = React.useCallback((id: string, additive: boolean) => {
     setActiveAssetId(id);
     setSelectedIds((prev) => {
       const next = new Set(prev);
+      const list = assetsRef.current;
+      if (additive && lastSelectedIdRef.current) {
+        const anchorIdx = list.findIndex((a) => a.id === lastSelectedIdRef.current);
+        const targetIdx = list.findIndex((a) => a.id === id);
+        if (anchorIdx >= 0 && targetIdx >= 0) {
+          const [lo, hi] = anchorIdx < targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+          for (let i = lo; i <= hi; i += 1) {
+            next.add(list[i].id);
+          }
+          lastSelectedIdRef.current = id;
+          return next;
+        }
+      }
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      lastSelectedIdRef.current = id;
       return next;
     });
   }, []);
@@ -1095,7 +1120,7 @@ export default function StudioWorkbenchPage() {
                   targetRowHeight={210}
                   selectable
                   selectedIds={selectedIds}
-                  onToggleSelect={(id) => toggleSelect(id)}
+                  onToggleSelect={toggleSelect}
                   showHealth
                   emptyText="当前筛选条件下没有资产。点击右上角上传以导入照片、实况或视频。"
                 />

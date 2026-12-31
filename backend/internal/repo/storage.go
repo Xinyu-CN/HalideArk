@@ -528,6 +528,11 @@ func (s *Store) ListReplicasByAsset(ctx context.Context, assetID string) ([]doma
 	return out, mapPGError(rows.Err())
 }
 
+// ListReplicasForAssets fetches replicas for multiple asset IDs in a single query.
+func (s *Store) ListReplicasForAssets(ctx context.Context, assetIDs []string) (map[string][]domain.AssetReplica, error) {
+	return s.listReplicasForAssets(ctx, normalizeUUIDSlice(assetIDs))
+}
+
 func (s *Store) listReplicasForAssets(ctx context.Context, assetIDs []string) (map[string][]domain.AssetReplica, error) {
 	res := make(map[string][]domain.AssetReplica, len(assetIDs))
 	if len(assetIDs) == 0 {
@@ -583,6 +588,30 @@ func (s *Store) FailStaleSyncingReplicas(ctx context.Context, olderThan time.Dur
 		return 0, mapPGError(err)
 	}
 	return tag.RowsAffected(), nil
+}
+
+// FailStaleRunningJobs marks scrub and in-place scan jobs left PENDING/RUNNING across a restart as FAILED.
+func (s *Store) FailStaleRunningJobs(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE scrub_jobs
+		SET status = 'FAILED',
+			error_message = COALESCE(error_message, 'server restarted before job completed'),
+			summary = 'Interrupted by server restart.',
+			completed_at = NOW()
+		WHERE status IN ('PENDING', 'RUNNING')
+	`)
+	if err != nil {
+		return mapPGError(err)
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE storage_scan_jobs
+		SET status = 'FAILED',
+			error_message = COALESCE(error_message, 'server restarted before scan completed'),
+			summary = 'Interrupted by server restart.',
+			completed_at = NOW()
+		WHERE status IN ('PENDING', 'RUNNING')
+	`)
+	return mapPGError(err)
 }
 
 func scanScrubJob(row pgx.Row) (*domain.ScrubJob, error) {

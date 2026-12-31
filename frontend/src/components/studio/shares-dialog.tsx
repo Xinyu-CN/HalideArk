@@ -244,7 +244,7 @@ export function SharesDialog({
 
         <Tabs value={tab} onValueChange={(v) => setTab(v as "list" | "create")}>
           <TabsList>
-            <TabsTrigger value="list">分享列表 ({shares.length})</TabsTrigger>
+            <TabsTrigger value="list" className="tabular-nums">分享列表 ({shares.length})</TabsTrigger>
             <TabsTrigger value="create">新建分享</TabsTrigger>
           </TabsList>
 
@@ -262,7 +262,7 @@ export function SharesDialog({
                           <Badge variant="outline" className="font-mono text-[11px]">
                             {share.share_code}
                           </Badge>
-                          <Badge variant={share.is_revoked ? "anomaly" : "healthy"}>
+                          <Badge variant={share.is_revoked ? "outline" : "default"}>
                             {share.is_revoked ? "已撤销" : "有效"}
                           </Badge>
                         </div>

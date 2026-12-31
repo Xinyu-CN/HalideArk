@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -67,14 +68,68 @@ func ExtractShareUnlockToken(r *http.Request, shareToken string) string {
 	return ""
 }
 
-// Middleware authenticates admin requests.
+// Middleware authenticates admin requests and enforces same-origin CSRF checks on cookie mutations.
 type Middleware struct {
-	Tokens *Manager
+	Tokens         *Manager
+	AllowedOrigins []string
 }
 
-// RequireAdmin rejects requests without a valid access token.
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasBearerHeader(r *http.Request) bool {
+	h := strings.TrimSpace(r.Header.Get(authorizationHdr))
+	return len(h) > len(bearerPrefix) && strings.EqualFold(h[:len(bearerPrefix)], bearerPrefix)
+}
+
+func (m *Middleware) isAllowedOrigin(r *http.Request, origin string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	if strings.EqualFold(parsed.Host, r.Host) {
+		return true
+	}
+	if fwdHost := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); fwdHost != "" {
+		if strings.EqualFold(parsed.Host, fwdHost) {
+			return true
+		}
+	}
+	trimmed := strings.TrimRight(origin, "/")
+	for _, allowed := range m.AllowedOrigins {
+		if strings.EqualFold(strings.TrimRight(strings.TrimSpace(allowed), "/"), trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireAdmin rejects requests without a valid access token and blocks cross-site cookie mutations.
 func (m *Middleware) RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usedBearer := hasBearerHeader(r)
+		if !usedBearer && isMutatingMethod(r.Method) {
+			secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+			origin := strings.TrimSpace(r.Header.Get("Origin"))
+			if secFetch == "cross-site" && (origin == "" || !m.isAllowedOrigin(r, origin)) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "csrf_rejected", "message": "Cross-site state-changing request rejected."})
+				return
+			}
+			if origin != "" && !m.isAllowedOrigin(r, origin) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "csrf_rejected", "message": "Origin mismatch on state-changing request."})
+				return
+			}
+		}
 		claims, err := m.Tokens.ParseAccess(ExtractAccessToken(r))
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")

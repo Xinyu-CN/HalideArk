@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 public enum KeychainError: LocalizedError, Sendable, Equatable {
@@ -16,6 +17,7 @@ public enum KeychainError: LocalizedError, Sendable, Equatable {
 }
 
 public final class KeychainStore: KeychainStoreProtocol, Sendable {
+    private static let logger = Logger(subsystem: "com.halideark.app", category: "KeychainStore")
     public let service: String
     public let account: String
 
@@ -60,11 +62,13 @@ public final class KeychainStore: KeychainStoreProtocol, Sendable {
             ]
             let updateStatus = SecItemUpdate(matchQuery as CFDictionary, updateAttributes as CFDictionary)
             guard updateStatus == errSecSuccess else {
+                Self.logger.error("Keychain update failed with OSStatus \(updateStatus, privacy: .public)")
                 throw KeychainError.unhandledStatus(updateStatus)
             }
             return
         }
 
+        Self.logger.error("Keychain add failed with OSStatus \(addStatus, privacy: .public)")
         throw KeychainError.unhandledStatus(addStatus)
     }
 
@@ -80,10 +84,18 @@ public final class KeychainStore: KeychainStoreProtocol, Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess, let data = item as? Data else {
+            if status != errSecItemNotFound {
+                Self.logger.error("Keychain load failed with OSStatus \(status, privacy: .public)")
+            }
             return nil
         }
 
-        return try? HalideJSON.makeDecoder().decode(StoredCredentials.self, from: data)
+        do {
+            return try HalideJSON.makeDecoder().decode(StoredCredentials.self, from: data)
+        } catch {
+            Self.logger.error("Keychain credential decode failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     public func clear() {
@@ -92,7 +104,10 @@ public final class KeychainStore: KeychainStoreProtocol, Sendable {
             kSecAttrService: service,
             kSecAttrAccount: account
         ]
-        _ = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            Self.logger.error("Keychain clear failed with OSStatus \(status, privacy: .public)")
+        }
     }
 }
 

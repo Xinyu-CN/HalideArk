@@ -497,18 +497,13 @@ func (s *Store) IsAssetInShare(ctx context.Context, sh *domain.ShareLink, assetI
 	return exists, mapPGError(err)
 }
 
-// ListShareAssets lists paginated assets inside a share link and computes visible subfolder summaries.
+// ListShareAssets lists paginated assets inside a share link using SQL LIMIT/OFFSET
+// and computes subfolder summaries from lightweight metadata without fetching exif_raw for every row.
 func (s *Store) ListShareAssets(ctx context.Context, sh *domain.ShareLink, subfolder *string, mediaType *domain.MediaType, page, pageSize int) ([]domain.Asset, int, []domain.SubfolderSummary, error) {
-	allAssets, err := s.listAllShareAssets(ctx, sh)
-	if err != nil {
-		return nil, 0, nil, err
-	}
 	rootPrefix := ""
 	if sh.SourceType == domain.ShareSourceFolder && sh.FolderPath != nil {
 		rootPrefix = *sh.FolderPath
 	}
-	subCounts := make(map[string]int)
-	filtered := make([]domain.Asset, 0, len(allAssets))
 	targetSub := ""
 	if subfolder != nil {
 		norm, err := NormalizeDisplayPath(*subfolder)
@@ -517,28 +512,70 @@ func (s *Store) ListShareAssets(ctx context.Context, sh *domain.ShareLink, subfo
 		}
 		targetSub = norm
 	}
-	for _, a := range allAssets {
-		rel := relativeFolderPath(a.FolderPath, rootPrefix)
-		if rel != "" {
-			parts := strings.Split(rel, "/")
-			acc := ""
-			for _, seg := range parts {
-				if acc == "" {
-					acc = seg
-				} else {
-					acc = acc + "/" + seg
-				}
-				subCounts[acc]++
-			}
+
+	var baseFrom, baseOrder string
+	var baseArgs []any
+	switch sh.SourceType {
+	case domain.ShareSourceAssets:
+		baseFrom = ` FROM assets a LEFT JOIN folders f ON f.id = a.folder_id JOIN share_items si ON si.asset_id = a.id WHERE si.share_id = $1::uuid`
+		baseOrder = ` ORDER BY si.sort_order ASC, a.captured_at DESC NULLS LAST, a.created_at DESC`
+		baseArgs = []any{sh.ID}
+	case domain.ShareSourceAlbum:
+		if sh.AlbumID == nil {
+			return []domain.Asset{}, 0, []domain.SubfolderSummary{}, nil
 		}
-		if targetSub != "" && rel != targetSub && !strings.HasPrefix(rel, targetSub+"/") {
-			continue
+		baseFrom = ` FROM assets a LEFT JOIN folders f ON f.id = a.folder_id JOIN album_items ai ON ai.asset_id = a.id WHERE ai.album_id = $1::uuid`
+		baseOrder = ` ORDER BY ai.sort_order ASC, a.captured_at DESC NULLS LAST, a.created_at DESC`
+		baseArgs = []any{*sh.AlbumID}
+	case domain.ShareSourceFolder:
+		if sh.FolderMode != nil && *sh.FolderMode == domain.ShareFolderSnapshot {
+			baseFrom = ` FROM assets a LEFT JOIN folders f ON f.id = a.folder_id JOIN share_items si ON si.asset_id = a.id WHERE si.share_id = $1::uuid`
+			baseOrder = ` ORDER BY si.sort_order ASC, a.captured_at DESC NULLS LAST, a.created_at DESC`
+			baseArgs = []any{sh.ID}
+		} else if sh.FolderID != nil {
+			baseFrom = ` FROM assets a JOIN folders f ON f.id = a.folder_id WHERE f.tree_path <@ (SELECT tree_path FROM folders WHERE id = $1::uuid)`
+			baseOrder = ` ORDER BY a.captured_at DESC NULLS LAST, a.created_at DESC`
+			baseArgs = []any{*sh.FolderID}
+		} else {
+			return []domain.Asset{}, 0, []domain.SubfolderSummary{}, nil
 		}
-		if mediaType != nil && *mediaType != "" && a.MediaType != *mediaType {
-			continue
-		}
-		filtered = append(filtered, a)
+	default:
+		return []domain.Asset{}, 0, []domain.SubfolderSummary{}, nil
 	}
+
+	// Compute subfolder tree counts directly from grouped folder display_path rows.
+	subRows, err := s.pool.Query(ctx, `SELECT f.display_path, COUNT(*)::int`+baseFrom+` GROUP BY f.display_path`, baseArgs...)
+	if err != nil {
+		return nil, 0, nil, mapPGError(err)
+	}
+	subCounts := make(map[string]int)
+	for subRows.Next() {
+		var fp *string
+		var cnt int
+		if err := subRows.Scan(&fp, &cnt); err != nil {
+			subRows.Close()
+			return nil, 0, nil, mapPGError(err)
+		}
+		rel := relativeFolderPath(fp, rootPrefix)
+		if rel == "" {
+			continue
+		}
+		parts := strings.Split(rel, "/")
+		acc := ""
+		for _, seg := range parts {
+			if acc == "" {
+				acc = seg
+			} else {
+				acc = acc + "/" + seg
+			}
+			subCounts[acc] += cnt
+		}
+	}
+	subRows.Close()
+	if err := subRows.Err(); err != nil {
+		return nil, 0, nil, mapPGError(err)
+	}
+
 	subfolders := make([]domain.SubfolderSummary, 0, len(subCounts))
 	for p, count := range subCounts {
 		subfolders = append(subfolders, domain.SubfolderSummary{
@@ -549,17 +586,41 @@ func (s *Store) ListShareAssets(ctx context.Context, sh *domain.ShareLink, subfo
 	}
 	sort.Slice(subfolders, func(i, j int) bool { return subfolders[i].Path < subfolders[j].Path })
 
-	total := len(filtered)
+	filterSQL := ""
+	args := append([]any{}, baseArgs...)
+	if targetSub != "" {
+		fullSub := targetSub
+		if rootPrefix != "" {
+			fullSub = rootPrefix + "/" + targetSub
+		}
+		args = append(args, fullSub, fullSub+"/%")
+		filterSQL += fmt.Sprintf(" AND (f.display_path = $%d OR f.display_path LIKE $%d)", len(args)-1, len(args))
+	}
+	if mediaType != nil && *mediaType != "" {
+		args = append(args, string(*mediaType))
+		filterSQL += fmt.Sprintf(" AND a.media_type = $%d", len(args))
+	}
+
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)::int`+baseFrom+filterSQL, args...).Scan(&total); err != nil {
+		return nil, 0, nil, mapPGError(err)
+	}
 	_, ps, offset := normalizePage(page, pageSize)
 	if offset >= total {
 		return []domain.Asset{}, total, subfolders, nil
 	}
-	end := offset + ps
-	if end > total {
-		end = total
+
+	pageArgs := append(append([]any{}, args...), ps, offset)
+	selectCols := strings.SplitN(assetSelectSQL, "FROM assets a", 2)[0]
+	querySQL := selectCols + baseFrom + filterSQL + baseOrder +
+		fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(pageArgs)-1, len(pageArgs))
+	rows, err := s.pool.Query(ctx, querySQL, pageArgs...)
+	if err != nil {
+		return nil, 0, nil, mapPGError(err)
 	}
-	pageItems := filtered[offset:end]
-	if err := s.hydrateAssets(ctx, pageItems); err != nil {
+	defer rows.Close()
+	pageItems, err := scanAssets(rows)
+	if err != nil {
 		return nil, 0, nil, err
 	}
 	return pageItems, total, subfolders, nil
@@ -580,51 +641,6 @@ func relativeFolderPath(folderPath *string, rootPrefix string) string {
 		return strings.TrimPrefix(fp, rootPrefix+"/")
 	}
 	return ""
-}
-
-func (s *Store) listAllShareAssets(ctx context.Context, sh *domain.ShareLink) ([]domain.Asset, error) {
-	var rows pgx.Rows
-	var err error
-	switch sh.SourceType {
-	case domain.ShareSourceAssets:
-		rows, err = s.pool.Query(ctx, assetSelectSQL+`
-			JOIN share_items si ON si.asset_id = a.id
-			WHERE si.share_id = $1::uuid
-			ORDER BY si.sort_order ASC, a.captured_at DESC NULLS LAST, a.created_at DESC
-		`, sh.ID)
-	case domain.ShareSourceAlbum:
-		if sh.AlbumID == nil {
-			return []domain.Asset{}, nil
-		}
-		rows, err = s.pool.Query(ctx, assetSelectSQL+`
-			JOIN album_items ai ON ai.asset_id = a.id
-			WHERE ai.album_id = $1::uuid
-			ORDER BY ai.sort_order ASC, a.captured_at DESC NULLS LAST, a.created_at DESC
-		`, *sh.AlbumID)
-	case domain.ShareSourceFolder:
-		if sh.FolderMode != nil && *sh.FolderMode == domain.ShareFolderSnapshot {
-			rows, err = s.pool.Query(ctx, assetSelectSQL+`
-				JOIN share_items si ON si.asset_id = a.id
-				WHERE si.share_id = $1::uuid
-				ORDER BY si.sort_order ASC, a.captured_at DESC NULLS LAST, a.created_at DESC
-			`, sh.ID)
-		} else if sh.FolderID != nil {
-			rows, err = s.pool.Query(ctx, assetSelectSQL+`
-				JOIN folders fl ON fl.id = a.folder_id
-				WHERE fl.tree_path <@ (SELECT tree_path FROM folders WHERE id = $1::uuid)
-				ORDER BY a.captured_at DESC NULLS LAST, a.created_at DESC
-			`, *sh.FolderID)
-		} else {
-			return []domain.Asset{}, nil
-		}
-	default:
-		return []domain.Asset{}, nil
-	}
-	if err != nil {
-		return nil, mapPGError(err)
-	}
-	defer rows.Close()
-	return scanAssets(rows)
 }
 
 // AppendShareAccessLog inserts an audit log record for share activity or watermark trace hits.

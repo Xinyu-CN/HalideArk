@@ -10,6 +10,9 @@ public actor ThumbnailDiskCache: ThumbnailCacheProtocol {
     private let directoryURL: URL
     private let maxBytes: Int64
     private var accessOrder: [String: UInt64] = [:]
+    private var fileSizes: [String: Int64] = [:]
+    private var cachedTotalBytes: Int64 = 0
+    private var sizesInitialized = false
     private var accessCounter: UInt64 = 0
 
     public init(
@@ -32,7 +35,7 @@ public actor ThumbnailDiskCache: ThumbnailCacheProtocol {
     public func loadImage(key: String) async -> PlatformImage? {
         let hashed = sanitizedKey(for: key)
         if let cached = memoryCache.object(forKey: hashed as NSString) {
-            recordAccess(for: hashed, touchDisk: true)
+            recordAccess(for: hashed, touchDisk: false)
             return cached
         }
 
@@ -42,7 +45,7 @@ public actor ThumbnailDiskCache: ThumbnailCacheProtocol {
             return nil
         }
 
-        recordAccess(for: hashed, touchDisk: true)
+        recordAccess(for: hashed, touchDisk: false)
         memoryCache.setObject(image, forKey: hashed as NSString, cost: data.count)
         return image
     }
@@ -58,14 +61,43 @@ public actor ThumbnailDiskCache: ThumbnailCacheProtocol {
             try? fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         }
 
+        ensureIndexInitialized()
         let url = fileURL(for: hashed)
         do {
             try data.write(to: url, options: [.atomic])
+            let newSize = Int64(data.count)
+            let oldSize = fileSizes[hashed] ?? 0
+            fileSizes[hashed] = newSize
+            cachedTotalBytes += (newSize - oldSize)
             recordAccess(for: hashed, touchDisk: true)
-            evictIfNeeded()
+            if cachedTotalBytes > maxBytes {
+                evictIfNeeded()
+            }
         } catch {
             return
         }
+    }
+
+    private func ensureIndexInitialized() {
+        guard !sizesInitialized else { return }
+        sizesInitialized = true
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        var total: Int64 = 0
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else { continue }
+            let sz = Int64(values.fileSize ?? 0)
+            fileSizes[url.lastPathComponent] = sz
+            total += sz
+        }
+        cachedTotalBytes = total
     }
 
     public func containsOnDisk(key: String) -> Bool {
@@ -97,6 +129,9 @@ public actor ThumbnailDiskCache: ThumbnailCacheProtocol {
     public func clearAll() {
         memoryCache.removeAllObjects()
         accessOrder.removeAll()
+        fileSizes.removeAll()
+        cachedTotalBytes = 0
+        sizesInitialized = true
         let fm = FileManager.default
         if let urls = try? fm.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) {
             for url in urls {
@@ -184,11 +219,14 @@ public actor ThumbnailDiskCache: ThumbnailCacheProtocol {
             try? fm.removeItem(at: entry.url)
             memoryCache.removeObject(forKey: entry.key as NSString)
             accessOrder.removeValue(forKey: entry.key)
+            fileSizes.removeValue(forKey: entry.key)
             totalBytes -= entry.size
         }
+        cachedTotalBytes = max(0, totalBytes)
+        sizesInitialized = true
     }
 
     private func decodePlatformImage(from data: Data) -> PlatformImage? {
-        PlatformImage(data: data)
+        DownsampledImageDecoder.decodeSync(data: data, maxPixelSize: 640)
     }
 }

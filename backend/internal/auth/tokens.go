@@ -59,7 +59,7 @@ func (m *Manager) AccessTTL() time.Duration { return m.accessTTL }
 func (m *Manager) RefreshTTL() time.Duration { return m.refreshTTL }
 
 func generateJTI() (string, error) {
-	var raw [8]byte
+	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
 	}

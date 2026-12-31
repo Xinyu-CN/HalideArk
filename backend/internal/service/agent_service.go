@@ -252,11 +252,25 @@ func (s *AgentService) Heartbeat(ctx context.Context, node domain.AgentNode) (*d
 	return s.ext.UpsertAgentHeartbeat(ctx, node)
 }
 
+type batchReplicaStore interface {
+	ListReplicasForAssets(ctx context.Context, assetIDs []string) (map[string][]domain.AssetReplica, error)
+}
+
 // Precheck reports existing assets and which endpoint IDs already hold replicas for each BLAKE3.
 func (s *AgentService) Precheck(ctx context.Context, hashes []string) ([]AgentPrecheckResult, error) {
 	found, err := s.store.PrecheckBlake3(ctx, hashes)
 	if err != nil {
 		return nil, err
+	}
+	var batched map[string][]domain.AssetReplica
+	if bs, ok := s.store.(batchReplicaStore); ok && len(found) > 0 {
+		ids := make([]string, 0, len(found))
+		for _, id := range found {
+			ids = append(ids, id)
+		}
+		if res, berr := bs.ListReplicasForAssets(ctx, ids); berr == nil {
+			batched = res
+		}
 	}
 	out := make([]AgentPrecheckResult, 0, len(hashes))
 	for _, raw := range hashes {
@@ -266,11 +280,15 @@ func (s *AgentService) Precheck(ctx context.Context, hashes []string) ([]AgentPr
 			idCopy := id
 			res.Exists = true
 			res.AssetID = &idCopy
-			if reps, rerr := s.store.ListReplicasByAsset(ctx, id); rerr == nil {
-				for _, rep := range reps {
-					if rep.Status == domain.ReplicaStatusHealthy && rep.ComponentType == domain.ComponentPrimary {
-						res.EndpointIDs = append(res.EndpointIDs, rep.EndpointID)
-					}
+			var reps []domain.AssetReplica
+			if batched != nil {
+				reps = batched[id]
+			} else if fetched, rerr := s.store.ListReplicasByAsset(ctx, id); rerr == nil {
+				reps = fetched
+			}
+			for _, rep := range reps {
+				if rep.Status == domain.ReplicaStatusHealthy && rep.ComponentType == domain.ComponentPrimary {
+					res.EndpointIDs = append(res.EndpointIDs, rep.EndpointID)
 				}
 			}
 		}

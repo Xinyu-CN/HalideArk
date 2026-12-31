@@ -162,7 +162,7 @@ export default function WatermarkTracePage() {
                     <CardHeader>
                       <div className="flex items-center justify-between gap-2">
                         <CardTitle className="text-sm">提取结果</CardTitle>
-                        <Badge variant={result.found ? "healthy" : "anomaly"}>
+                        <Badge variant={result.found ? "default" : "outline"}>
                           {result.found ? "命中盲水印" : "未检出水印"}
                         </Badge>
                       </div>
@@ -204,7 +204,7 @@ export default function WatermarkTracePage() {
                               {result.share_link.remark ? ` · 备注：${result.share_link.remark}` : ""}
                             </CardDescription>
                           </div>
-                          <Badge variant={result.share_link.is_revoked ? "anomaly" : "healthy"}>
+                          <Badge variant={result.share_link.is_revoked ? "outline" : "default"}>
                             {result.share_link.is_revoked ? "已撤销" : "有效"}
                           </Badge>
                         </div>

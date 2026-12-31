@@ -63,12 +63,12 @@ public enum NoirPalette {
         }
     }
 
-    public static func endpointHealthColor(for status: EndpointStatus) -> Color {
+    public static func endpointHealthColor(for status: EndpointStatus, scheme: ColorScheme? = nil) -> Color {
         switch status {
         case .healthy: return statusHealthy
         case .degraded: return statusSyncing
         case .offline: return statusAnomaly
-        case .unknown: return darkMuted
+        case .unknown: return scheme == .light ? lightMuted : darkMuted
         }
     }
 }
@@ -176,11 +176,16 @@ public enum HalideFormat {
         return parts.joined(separator: "  ")
     }
 
-    public static func dateTime(_ date: Date?) -> String {
-        guard let date else { return "-" }
+    private static let dateTimeLock = NSLock()
+    nonisolated(unsafe) private static let dateTimeFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.dateFormat = "yyyy-MM-dd HH:mm"
-        return fmt.string(from: date)
+        return fmt
+    }()
+
+    public static func dateTime(_ date: Date?) -> String {
+        guard let date else { return "-" }
+        return dateTimeLock.withLock { dateTimeFormatter.string(from: date) }
     }
 }

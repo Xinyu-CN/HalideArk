@@ -3,8 +3,11 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"luminavault/backend/internal/domain"
 )
 
 // bcryptCost balances brute-force resistance and login latency.
@@ -13,10 +16,13 @@ const bcryptCost = 12
 // HashPassword returns a bcrypt hash of the plaintext password.
 func HashPassword(password string) (string, error) {
 	if password == "" {
-		return "", errors.New("password is empty")
+		return "", fmt.Errorf("%w: password is empty", domain.ErrBadRequest)
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
 	if err != nil {
+		if errors.Is(err, bcrypt.ErrPasswordTooLong) {
+			return "", fmt.Errorf("%w: password exceeds maximum length of 72 bytes", domain.ErrBadRequest)
+		}
 		return "", err
 	}
 	return string(hash), nil

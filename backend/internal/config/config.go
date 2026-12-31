@@ -16,6 +16,7 @@ import (
 type Config struct {
 	HTTPAddr                string
 	DatabaseURL             string
+	DBMaxConns              int32
 	AdminUsername           string
 	AdminPassword           string
 	JWTSecret               string
@@ -115,6 +116,7 @@ func LoadFrom(get func(string) string) (*Config, error) {
 	cfg := &Config{
 		HTTPAddr:                str("HTTP_ADDR", DefaultHTTPAddr),
 		DatabaseURL:             str("DATABASE_URL", DefaultDatabaseURL),
+		DBMaxConns:              int32(integer("DB_MAX_CONNS", 20)),
 		AdminUsername:           str("ADMIN_USERNAME", DefaultAdminUsername),
 		AdminPassword:           get("ADMIN_PASSWORD"),
 		JWTSecret:               get("JWT_SECRET"),

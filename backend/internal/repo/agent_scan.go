@@ -128,20 +128,28 @@ func (s *Store) RevokeAgentToken(ctx context.Context, id string) error {
 	return nil
 }
 
-// ValidateAgentTokenHash checks whether a BLAKE3 token hash exists and is active, updating last_used_at.
+// ValidateAgentTokenHash checks whether a BLAKE3 token hash exists and is active,
+// throttling last_used_at writes to at most once per minute per token.
 func (s *Store) ValidateAgentTokenHash(ctx context.Context, hash string) (string, bool, error) {
 	var name string
+	var lastUsed *time.Time
 	err := s.pool.QueryRow(ctx, `
-		UPDATE agent_tokens
-		SET last_used_at = NOW()
+		SELECT name, last_used_at
+		FROM agent_tokens
 		WHERE token_hash = $1 AND is_revoked = FALSE
-		RETURNING name
-	`, hash).Scan(&name)
+	`, hash).Scan(&name, &lastUsed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, mapPGError(err)
+	}
+	if lastUsed == nil || time.Since(*lastUsed) >= time.Minute {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE agent_tokens
+			SET last_used_at = NOW()
+			WHERE token_hash = $1 AND is_revoked = FALSE
+		`, hash)
 	}
 	return name, true, nil
 }

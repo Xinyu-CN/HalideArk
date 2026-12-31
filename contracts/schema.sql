@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS asset_replicas (
 
 CREATE INDEX IF NOT EXISTS idx_asset_replicas_asset_id ON asset_replicas (asset_id);
 CREATE INDEX IF NOT EXISTS idx_asset_replicas_endpoint_status ON asset_replicas (endpoint_id, status);
+CREATE INDEX IF NOT EXISTS idx_asset_replicas_endpoint_path ON asset_replicas (endpoint_id, storage_rel_path);
+CREATE INDEX IF NOT EXISTS idx_asset_replicas_scrub_order ON asset_replicas (endpoint_id, last_verified_at ASC NULLS FIRST);
 CREATE INDEX IF NOT EXISTS idx_asset_replicas_anomalies
     ON asset_replicas (status, updated_at DESC)
     WHERE status IN ('MISSING', 'SIZE_MISMATCH', 'HASH_CORRUPTED', 'FAILED');
@@ -245,6 +247,7 @@ CREATE TABLE IF NOT EXISTS share_links (
 CREATE INDEX IF NOT EXISTS idx_share_links_folder_id ON share_links (folder_id) WHERE folder_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_share_links_album_id ON share_links (album_id) WHERE album_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_share_links_active ON share_links (is_revoked, expires_at);
+CREATE INDEX IF NOT EXISTS idx_share_links_share_code_upper ON share_links (UPPER(share_code));
 
 CREATE TABLE IF NOT EXISTS share_items (
     share_id UUID NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,

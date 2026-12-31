@@ -133,7 +133,11 @@ for d in devices:
     props = d.get("deviceProperties", {})
     conn = d.get("connectionProperties", {})
     if hw.get("platform") == "iOS" and hw.get("deviceType") == "iPhone":
-        score = 2 if conn.get("pairingState") == "paired" else 1
+        paired = 10 if conn.get("pairingState") == "paired" else 0
+        tunnel = 5 if conn.get("tunnelState") == "connected" else 0
+        wired = 3 if conn.get("transportType") == "wired" else 0
+        available = 2 if conn.get("potentialHostnames") or conn.get("tunnelState") in ("connected", "disconnected") else 0
+        score = paired + tunnel + wired + available
         candidates.append((score, d.get("identifier", ""), props.get("name", "")))
 candidates.sort(reverse=True)
 if candidates:

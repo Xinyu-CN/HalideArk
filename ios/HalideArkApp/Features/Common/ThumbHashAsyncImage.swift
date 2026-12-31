@@ -6,20 +6,32 @@ import UIKit
 @MainActor
 private final class ThumbHashMemoryMemo {
     static let shared = ThumbHashMemoryMemo()
-    private var images: [String: PlatformImage] = [:]
+    private let cache: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.countLimit = 800
+        return c
+    }()
 
-    func image(for base64: String, decoder: any ThumbHashDecoding) -> PlatformImage? {
+    func cachedImage(for base64: String) -> PlatformImage? {
         guard !base64.isEmpty else { return nil }
-        if let cached = images[base64] {
+        return cache.object(forKey: base64 as NSString)
+    }
+
+    func decodeAndCache(base64: String, decoder: any ThumbHashDecoding) async -> PlatformImage? {
+        guard !base64.isEmpty else { return nil }
+        if let cached = cache.object(forKey: base64 as NSString) {
             return cached
         }
-        guard let decoded = decoder.decodeImage(base64: base64) else {
-            return nil
+        #if canImport(UIKit)
+        let decoded = await Task.detached(priority: .utility) {
+            decoder.decodeImage(base64: base64)
+        }.value
+        #else
+        let decoded = decoder.decodeImage(base64: base64)
+        #endif
+        if let decoded {
+            cache.setObject(decoded, forKey: base64 as NSString)
         }
-        if images.count > 400 {
-            images.removeAll(keepingCapacity: true)
-        }
-        images[base64] = decoded
         return decoded
     }
 }
@@ -34,6 +46,7 @@ public struct ThumbHashAsyncImage: View {
     public let aspectRatio: Double
     public let dependencies: AppDependencies
 
+    @State private var placeholderImage: PlatformImage?
     @State private var loadedImage: PlatformImage?
 
     public init(
@@ -62,10 +75,7 @@ public struct ThumbHashAsyncImage: View {
     }
 
     public var body: some View {
-        let placeholder = ThumbHashMemoryMemo.shared.image(
-            for: thumbHashBase64,
-            decoder: dependencies.thumbHash
-        )
+        let placeholder = placeholderImage ?? ThumbHashMemoryMemo.shared.cachedImage(for: thumbHashBase64)
 
         Color.clear
             .aspectRatio(safeAspectRatio, contentMode: .fit)
@@ -96,6 +106,16 @@ public struct ThumbHashAsyncImage: View {
 
     private func loadThumbnail() async {
         loadedImage = nil
+        if placeholderImage == nil && !thumbHashBase64.isEmpty {
+            placeholderImage = ThumbHashMemoryMemo.shared.cachedImage(for: thumbHashBase64)
+            if placeholderImage == nil {
+                placeholderImage = await ThumbHashMemoryMemo.shared.decodeAndCache(
+                    base64: thumbHashBase64,
+                    decoder: dependencies.thumbHash
+                )
+            }
+        }
+        guard !Task.isCancelled else { return }
         if let cached = await dependencies.thumbCache.loadImage(key: cacheKey) {
             guard !Task.isCancelled else { return }
             loadedImage = cached

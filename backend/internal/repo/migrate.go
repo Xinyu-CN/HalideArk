@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,12 +21,25 @@ type BootstrapOptions struct {
 	LocalStorageRoot string
 }
 
-// OpenPool opens a PostgreSQL 17 connection pool and verifies connectivity.
+// OpenPool opens a PostgreSQL 17 connection pool with default sizing and verifies connectivity.
 func OpenPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	return OpenPoolWithMaxConns(ctx, databaseURL, 20)
+}
+
+// OpenPoolWithMaxConns opens a PostgreSQL 17 connection pool with explicit connection bounds and lifetimes.
+func OpenPoolWithMaxConns(ctx context.Context, databaseURL string, maxConns int32) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
+	if maxConns <= 0 {
+		maxConns = 20
+	}
+	cfg.MaxConns = maxConns
+	cfg.MinConns = min(int32(2), maxConns)
+	cfg.MaxConnLifetime = time.Hour
+	cfg.MaxConnIdleTime = 30 * time.Minute
+	cfg.HealthCheckPeriod = time.Minute
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open database pool: %w", err)

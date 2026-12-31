@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zeebo/blake3"
@@ -43,6 +44,8 @@ type ScanService struct {
 	replicator  domain.ReplicationManager
 	derivatives *cache.DerivativeStore
 	upload      *UploadService
+	activeMu    sync.Mutex
+	activeScans map[string]bool
 }
 
 // NewScanService creates a ScanService.
@@ -57,6 +60,7 @@ func NewScanService(d Dependencies, ext AgentScanStore, upload *UploadService) *
 		replicator:  d.Replicator,
 		derivatives: d.Derivatives,
 		upload:      upload,
+		activeScans: make(map[string]bool),
 	}
 }
 
@@ -86,6 +90,17 @@ func (s *ScanService) TriggerScan(ctx context.Context, in TriggerScanInput) (*do
 	if err != nil {
 		return nil, err
 	}
+	s.activeMu.Lock()
+	if s.activeScans == nil {
+		s.activeScans = make(map[string]bool)
+	}
+	if s.activeScans[ep.ID] {
+		s.activeMu.Unlock()
+		return nil, fmt.Errorf("%w: a scan job is already running for this endpoint", domain.ErrConflict)
+	}
+	s.activeScans[ep.ID] = true
+	s.activeMu.Unlock()
+
 	now := time.Now()
 	uploadSrc := strings.TrimSpace(in.UploadSource)
 	if uploadSrc == "" {
@@ -103,10 +118,18 @@ func (s *ScanService) TriggerScan(ctx context.Context, in TriggerScanInput) (*do
 		StartedAt:          &now,
 	})
 	if err != nil {
+		s.activeMu.Lock()
+		delete(s.activeScans, ep.ID)
+		s.activeMu.Unlock()
 		return nil, err
 	}
 	job.EndpointName = ep.Name
 	go func(j domain.StorageScanJob, endpoint domain.StorageEndpoint, minAge int) {
+		defer func() {
+			s.activeMu.Lock()
+			delete(s.activeScans, endpoint.ID)
+			s.activeMu.Unlock()
+		}()
 		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
 		s.executeScan(bgCtx, j, endpoint, minAge)
