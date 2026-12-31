@@ -621,6 +621,7 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 	now := time.Now()
 	var sourceEP domain.StorageEndpoint
 	hasSourceEP := false
+	persistedHealthyPrimary := 0
 	for _, out := range outcomes {
 		var actualSize *int64
 		var errPtr *string
@@ -629,15 +630,11 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 			sz := out.size
 			actualSize = &sz
 			verifiedAt = &now
-			if !hasSourceEP && out.component == domain.ComponentPrimary {
-				sourceEP = out.ep
-				hasSourceEP = true
-			}
 		} else if out.errMsg != "" {
 			msg := out.errMsg
 			errPtr = &msg
 		}
-		_, _ = s.store.UpsertReplica(ctx, domain.AssetReplica{
+		if _, rerr := s.store.UpsertReplica(ctx, domain.AssetReplica{
 			AssetID:        created.ID,
 			EndpointID:     out.ep.ID,
 			ComponentType:  out.component,
@@ -648,13 +645,27 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 			Status:         out.status,
 			ErrorMessage:   errPtr,
 			LastVerifiedAt: verifiedAt,
-		})
+		}); rerr != nil {
+			slog.Warn("persist sync replica record failed", "asset_id", created.ID, "endpoint_id", out.ep.ID, "err", rerr)
+			continue
+		}
+		if out.status == domain.ReplicaStatusHealthy && out.component == domain.ComponentPrimary {
+			persistedHealthyPrimary++
+			if !hasSourceEP {
+				sourceEP = out.ep
+				hasSourceEP = true
+			}
+		}
+	}
+	if persistedHealthyPrimary == 0 {
+		_ = s.store.DeleteAsset(ctx, created.ID)
+		return nil, fmt.Errorf("failed to persist primary replica metadata")
 	}
 
 	// Schedule asynchronous replicas.
 	if hasSourceEP && s.replicator != nil {
 		for _, ep := range asyncEndpoints {
-			_, _ = s.store.UpsertReplica(ctx, domain.AssetReplica{
+			if _, rerr := s.store.UpsertReplica(ctx, domain.AssetReplica{
 				AssetID:        created.ID,
 				EndpointID:     ep.ID,
 				ComponentType:  domain.ComponentPrimary,
@@ -662,20 +673,23 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 				ExpectedBlake3: primaryHash,
 				ExpectedSize:   primarySize,
 				Status:         domain.ReplicaStatusSyncing,
-			})
-			_ = s.replicator.Enqueue(domain.ReplicationTask{
-				AssetID:        created.ID,
-				ComponentType:  domain.ComponentPrimary,
-				SourceEndpoint: sourceEP,
-				SourceRelPath:  resolvedPrimary,
-				TargetEndpoint: ep,
-				TargetRelPath:  resolvedPrimary,
-				ExpectedBlake3: primaryHash,
-				ExpectedSize:   primarySize,
-				ContentType:    created.MimeType,
-			})
+			}); rerr == nil {
+				if qerr := s.replicator.Enqueue(domain.ReplicationTask{
+					AssetID:        created.ID,
+					ComponentType:  domain.ComponentPrimary,
+					SourceEndpoint: sourceEP,
+					SourceRelPath:  resolvedPrimary,
+					TargetEndpoint: ep,
+					TargetRelPath:  resolvedPrimary,
+					ExpectedBlake3: primaryHash,
+					ExpectedSize:   primarySize,
+					ContentType:    created.MimeType,
+				}); qerr != nil {
+					_ = s.store.UpdateReplicaStatusByKey(ctx, created.ID, ep.ID, domain.ComponentPrimary, domain.ReplicaStatusFailed, nil, qerr.Error())
+				}
+			}
 			if hasMotion {
-				_, _ = s.store.UpsertReplica(ctx, domain.AssetReplica{
+				if _, rerr := s.store.UpsertReplica(ctx, domain.AssetReplica{
 					AssetID:        created.ID,
 					EndpointID:     ep.ID,
 					ComponentType:  domain.ComponentLiveVideo,
@@ -683,18 +697,21 @@ func (s *UploadService) Upload(ctx context.Context, in UploadInput) (*domain.Ass
 					ExpectedBlake3: motionHash,
 					ExpectedSize:   motionSize,
 					Status:         domain.ReplicaStatusSyncing,
-				})
-				_ = s.replicator.Enqueue(domain.ReplicationTask{
-					AssetID:        created.ID,
-					ComponentType:  domain.ComponentLiveVideo,
-					SourceEndpoint: sourceEP,
-					SourceRelPath:  resolvedMotion,
-					TargetEndpoint: ep,
-					TargetRelPath:  resolvedMotion,
-					ExpectedBlake3: motionHash,
-					ExpectedSize:   motionSize,
-					ContentType:    motionMIME,
-				})
+				}); rerr == nil {
+					if qerr := s.replicator.Enqueue(domain.ReplicationTask{
+						AssetID:        created.ID,
+						ComponentType:  domain.ComponentLiveVideo,
+						SourceEndpoint: sourceEP,
+						SourceRelPath:  resolvedMotion,
+						TargetEndpoint: ep,
+						TargetRelPath:  resolvedMotion,
+						ExpectedBlake3: motionHash,
+						ExpectedSize:   motionSize,
+						ContentType:    motionMIME,
+					}); qerr != nil {
+						_ = s.store.UpdateReplicaStatusByKey(ctx, created.ID, ep.ID, domain.ComponentLiveVideo, domain.ReplicaStatusFailed, nil, qerr.Error())
+					}
+				}
 			}
 		}
 	}
@@ -848,7 +865,12 @@ func (s *UploadService) attachMotionToExisting(ctx context.Context, existing *do
 	if err != nil {
 		return existing, nil
 	}
-	return s.store.PromoteAssetToLivePhoto(ctx, existing.ID, motionAsset.ID, durationMS, codec, fps)
+	promoted, perr := s.store.PromoteAssetToLivePhoto(ctx, existing.ID, motionAsset.ID, durationMS, codec, fps)
+	if perr != nil {
+		_ = s.store.DeleteAsset(ctx, motionAsset.ID)
+		return nil, perr
+	}
+	return promoted, nil
 }
 
 // FinalizeBatch pairs cross-file Live Photo candidates within a batch using LivePhotoPairer.

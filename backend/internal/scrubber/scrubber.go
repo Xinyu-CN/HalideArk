@@ -22,7 +22,8 @@ import (
 const bufferSize = 256 << 10
 
 type Scrubber struct {
-	build domain.DriverBuilder
+	build   domain.DriverBuilder
+	tempDir string
 }
 
 var _ domain.Scrubber = (*Scrubber)(nil)
@@ -34,6 +35,12 @@ func New(build domain.DriverBuilder) *Scrubber {
 		build = storage.NewDriver
 	}
 	return &Scrubber{build: build}
+}
+
+// WithTempDir configures the directory used to stage healed replicas during verification.
+func (s *Scrubber) WithTempDir(dir string) *Scrubber {
+	s.tempDir = strings.TrimSpace(dir)
+	return s
 }
 
 // Use the high 53 bits for a stable sample independent of worker scheduling

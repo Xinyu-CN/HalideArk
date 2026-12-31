@@ -36,8 +36,11 @@ type FileItemStatus = "queued" | "hashing" | "duplicate" | "uploading" | "done" 
 interface QueueItem {
   id: string;
   file: File;
+  motionFile?: File;
   relPath: string;
+  motionRelPath?: string;
   blake3?: string;
+  motionBlake3?: string;
   status: FileItemStatus;
   progress: number;
   error?: string;
@@ -137,6 +140,74 @@ const CHUNKED_THRESHOLD_BYTES = 16 * 1024 * 1024;
 const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
 const PRECHECK_BATCH_SIZE = 200;
 
+const STILL_PHOTO_EXTS = new Set([
+  ".heic",
+  ".heif",
+  ".jpg",
+  ".jpeg",
+  ".dng",
+  ".png",
+  ".webp",
+  ".avif",
+]);
+const LIVE_MOTION_MAX_BYTES = 128 * 1024 * 1024;
+
+function splitDirAndStem(relPath: string): { dir: string; stem: string; ext: string } {
+  const norm = relPath.replace(/\\/g, "/");
+  const slashIdx = norm.lastIndexOf("/");
+  const dir = slashIdx >= 0 ? norm.slice(0, slashIdx) : "";
+  const base = slashIdx >= 0 ? norm.slice(slashIdx + 1) : norm;
+  const dotIdx = base.lastIndexOf(".");
+  const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+  const ext = dotIdx > 0 ? base.slice(dotIdx).toLowerCase() : "";
+  return { dir: dir.toLowerCase(), stem: stem.toLowerCase(), ext };
+}
+
+function pairIncomingLivePhotos(
+  incoming: { file: File; relPath: string }[],
+): { file: File; relPath: string; motionFile?: File; motionRelPath?: string }[] {
+  const photosByKey = new Map<string, number>();
+  const motionsByKey = new Map<string, { file: File; relPath: string }[]>();
+
+  for (const entry of incoming) {
+    const { dir, stem, ext } = splitDirAndStem(entry.relPath);
+    if (ext === ".mov" && entry.file.size <= LIVE_MOTION_MAX_BYTES) {
+      const key = `${dir}/${stem}`;
+      const list = motionsByKey.get(key) ?? [];
+      list.push(entry);
+      motionsByKey.set(key, list);
+    }
+  }
+
+  const consumedMotions = new Set<File>();
+  const out: { file: File; relPath: string; motionFile?: File; motionRelPath?: string }[] = [];
+
+  for (const entry of incoming) {
+    const { dir, stem, ext } = splitDirAndStem(entry.relPath);
+    if (STILL_PHOTO_EXTS.has(ext)) {
+      const key = `${dir}/${stem}`;
+      if (!photosByKey.has(key)) {
+        const candidates = motionsByKey.get(key);
+        const match = candidates?.find((m) => !consumedMotions.has(m.file));
+        if (match) {
+          consumedMotions.add(match.file);
+          photosByKey.set(key, out.length);
+          out.push({
+            file: entry.file,
+            relPath: entry.relPath,
+            motionFile: match.file,
+            motionRelPath: match.relPath,
+          });
+          continue;
+        }
+      }
+    }
+    out.push(entry);
+  }
+
+  return out.filter((entry) => !consumedMotions.has(entry.file));
+}
+
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === "AbortError";
 }
@@ -146,6 +217,7 @@ async function uploadResumableWeb(opts: {
   relPath: string;
   blake3: string;
   batchId?: string;
+  pairAssetId?: string;
   uploadSource?: string;
   flattenCameraDirs: boolean;
   policyId?: string;
@@ -167,6 +239,7 @@ async function uploadResumableWeb(opts: {
       policy_id: opts.policyId ?? null,
       endpoint_ids: opts.endpointIds ?? [],
       batch_id: opts.batchId ?? null,
+      pair_asset_id: opts.pairAssetId ?? null,
       is_public: opts.isPublic,
     },
     opts.signal,
@@ -258,10 +331,13 @@ export function UploadSheet({
     if (incoming.length === 0) return;
     setError(null);
     setSummary(null);
-    const items: QueueItem[] = incoming.map((entry, idx) => ({
+    const paired = pairIncomingLivePhotos(incoming);
+    const items: QueueItem[] = paired.map((entry, idx) => ({
       id: `${Date.now()}-${idx}-${entry.relPath}`,
       file: entry.file,
+      motionFile: entry.motionFile,
       relPath: entry.relPath,
+      motionRelPath: entry.motionRelPath,
       status: "queued",
       progress: 0,
     }));
@@ -274,15 +350,30 @@ export function UploadSheet({
         setQueue((prev) =>
           prev.map((q) => (q.id === item.id ? { ...q, status: "hashing", progress: 0 } : q)),
         );
+        const totalBytes = item.file.size + (item.motionFile?.size ?? 0);
         let lastPct = -1;
-        const digest = await hashFileBlake3(item.file, (done, total) => {
-          const pct = total > 0 ? Math.round((done / total) * 100) : 100;
+        const digest = await hashFileBlake3(item.file, (done) => {
+          const pct = totalBytes > 0 ? Math.round((done / totalBytes) * 100) : 100;
           if (pct === lastPct) return;
           lastPct = pct;
           setQueue((prev) =>
             prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
           );
         });
+        let motionDigest: string | undefined;
+        if (item.motionFile) {
+          motionDigest = await hashFileBlake3(item.motionFile, (done) => {
+            const pct =
+              totalBytes > 0
+                ? Math.round(((item.file.size + done) / totalBytes) * 100)
+                : 100;
+            if (pct === lastPct) return;
+            lastPct = pct;
+            setQueue((prev) =>
+              prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
+            );
+          });
+        }
         hashed.push({
           id: item.id,
           blake3: digest,
@@ -291,7 +382,11 @@ export function UploadSheet({
           size: item.file.size,
         });
         setQueue((prev) =>
-          prev.map((q) => (q.id === item.id ? { ...q, blake3: digest, progress: 100 } : q)),
+          prev.map((q) =>
+            q.id === item.id
+              ? { ...q, blake3: digest, motionBlake3: motionDigest, progress: 100 }
+              : q,
+          ),
         );
       }
 
@@ -321,7 +416,9 @@ export function UploadSheet({
       setQueue((prev) =>
         prev.map((q) => {
           if (!items.some((i) => i.id === q.id)) return q;
-          const isDup = q.blake3 ? dupSet.has(q.blake3) : false;
+          // Do not skip a paired Live Photo in precheck if it carries a motion clip,
+          // so the backend can promote an existing standalone photo to LIVE_PHOTO if needed.
+          const isDup = !q.motionFile && q.blake3 ? dupSet.has(q.blake3) : false;
           return {
             ...q,
             status: isDup ? "duplicate" : "queued",
@@ -414,7 +511,62 @@ export function UploadSheet({
         };
 
         try {
-          if (item.file.size >= CHUNKED_THRESHOLD_BYTES) {
+          const totalBytes = item.file.size + (item.motionFile?.size ?? 0);
+          if (item.motionFile && totalBytes >= CHUNKED_THRESHOLD_BYTES) {
+            const primaryWeight = totalBytes > 0 ? item.file.size / totalBytes : 0.5;
+            const photoAsset =
+              item.file.size >= CHUNKED_THRESHOLD_BYTES
+                ? await uploadResumableWeb({
+                    file: item.file,
+                    relPath: item.relPath,
+                    blake3: item.blake3 || (await hashFileBlake3(item.file)),
+                    batchId: batch.batch_id,
+                    uploadSource: uploadSource.trim() || undefined,
+                    flattenCameraDirs,
+                    policyId: effectivePolicyId,
+                    endpointIds: effectiveEndpointIds,
+                    isPublic,
+                    signal: controller.signal,
+                    onProgress: (pct) => reportProgress(Math.round(pct * primaryWeight)),
+                  })
+                : await api.uploadAsset(
+                    {
+                      file: item.file,
+                      relPath: item.relPath,
+                      batchId: batch.batch_id,
+                      uploadSource: uploadSource.trim() || undefined,
+                      flattenCameraDirs,
+                      policyId: effectivePolicyId,
+                      endpointIds: effectiveEndpointIds,
+                      isPublic,
+                      signal: controller.signal,
+                    },
+                    (loaded, total) => {
+                      const ratio = total > 0 ? loaded / total : 0;
+                      reportProgress(Math.round(ratio * primaryWeight * 100));
+                    },
+                  );
+            if (photoAsset.media_type !== "LIVE_PHOTO") {
+              const motionDigest = item.motionBlake3 || (await hashFileBlake3(item.motionFile));
+              await uploadResumableWeb({
+                file: item.motionFile,
+                relPath: item.motionRelPath || item.motionFile.name,
+                blake3: motionDigest,
+                batchId: batch.batch_id,
+                pairAssetId: photoAsset.id,
+                uploadSource: uploadSource.trim() || undefined,
+                flattenCameraDirs,
+                policyId: effectivePolicyId,
+                endpointIds: effectiveEndpointIds,
+                isPublic,
+                signal: controller.signal,
+                onProgress: (pct) =>
+                  reportProgress(
+                    Math.min(99, Math.round((primaryWeight + (1 - primaryWeight) * (pct / 100)) * 100)),
+                  ),
+              });
+            }
+          } else if (item.file.size >= CHUNKED_THRESHOLD_BYTES) {
             const digest = item.blake3 || (await hashFileBlake3(item.file));
             await uploadResumableWeb({
               file: item.file,
@@ -433,6 +585,7 @@ export function UploadSheet({
             await api.uploadAsset(
               {
                 file: item.file,
+                motionFile: item.motionFile,
                 relPath: item.relPath,
                 batchId: batch.batch_id,
                 uploadSource: uploadSource.trim() || undefined,
@@ -700,9 +853,16 @@ export function UploadSheet({
               queue.map((item) => (
                 <div key={item.id} className="flex flex-col gap-1.5 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1 truncate text-xs font-medium">{item.relPath}</div>
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="truncate text-xs font-medium">{item.relPath}</span>
+                      {item.motionFile && (
+                        <Badge variant="outline" className="shrink-0 text-[10px]">
+                          实况配对
+                        </Badge>
+                      )}
+                    </div>
                     <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                      {formatBytes(item.file.size)}
+                      {formatBytes(item.file.size + (item.motionFile?.size ?? 0))}
                     </span>
                     <Badge
                       variant={

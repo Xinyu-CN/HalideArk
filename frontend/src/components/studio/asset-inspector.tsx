@@ -5,6 +5,7 @@ import { Plus, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -28,6 +29,7 @@ interface AssetInspectorProps {
   onUpdated: (updated: Asset) => void;
   onDeleted: (assetId: string) => void;
   onOpenLightbox: () => void;
+  embedded?: boolean;
 }
 
 function MetaRow({ label, value, mono = false }: { label: string; value?: string | null; mono?: boolean }) {
@@ -48,6 +50,7 @@ export function AssetInspector({
   onUpdated,
   onDeleted,
   onOpenLightbox,
+  embedded = false,
 }: AssetInspectorProps) {
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
@@ -56,6 +59,7 @@ export function AssetInspector({
   const [tagInput, setTagInput] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [livePlaying, setLivePlaying] = React.useState(false);
@@ -70,12 +74,19 @@ export function AssetInspector({
     setFeedback(null);
     setError(null);
     setLivePlaying(false);
+    setConfirmDeleteOpen(false);
   }, [asset?.id, asset?.title, asset?.description, asset?.upload_source, asset?.is_public]);
+
+  const containerClass = embedded
+    ? "flex h-full w-full flex-col bg-sidebar"
+    : "hidden h-full w-80 shrink-0 flex-col border-l bg-sidebar xl:flex";
 
   if (!asset) {
     return (
-      <aside className="hidden h-full w-80 shrink-0 flex-col border-l bg-sidebar xl:flex">
-        <div className="border-b px-4 py-3 text-xs font-medium text-muted-foreground">检查器</div>
+      <aside className={containerClass}>
+        {!embedded && (
+          <div className="border-b px-4 py-3 text-xs font-medium text-muted-foreground">检查器</div>
+        )}
         <div className="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">
           在画布中选择一项资源以查看元数据、标签与物理副本状态。
         </div>
@@ -134,6 +145,7 @@ export function AssetInspector({
     setError(null);
     try {
       await api.deleteAsset(asset.id);
+      setConfirmDeleteOpen(false);
       onDeleted(asset.id);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "删除失败。");
@@ -149,11 +161,13 @@ export function AssetInspector({
     : null;
 
   return (
-    <aside className="hidden h-full w-80 shrink-0 flex-col border-l bg-sidebar xl:flex">
-      <div className="flex items-center justify-between border-b px-4 py-3">
-        <span className="text-xs font-medium text-muted-foreground">检查器</span>
-        <Badge variant="outline">{mediaTypeLabel(asset.media_type)}</Badge>
-      </div>
+    <aside className={containerClass}>
+      {!embedded && (
+        <div className="flex items-center justify-between border-b px-4 py-3">
+          <span className="text-xs font-medium text-muted-foreground">检查器</span>
+          <Badge variant="outline">{mediaTypeLabel(asset.media_type)}</Badge>
+        </div>
+      )}
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-4 p-4">
@@ -255,7 +269,7 @@ export function AssetInspector({
                 variant="outline"
                 title="删除资产记录"
                 aria-label="删除资产记录"
-                onClick={handleDelete}
+                onClick={() => setConfirmDeleteOpen(true)}
                 disabled={deleting}
               >
                 <Trash2 className="size-3.5" />
@@ -378,6 +392,14 @@ export function AssetInspector({
           </div>
         </div>
       </ScrollArea>
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title="删除资产记录"
+        description={`确认删除 ${asset.original_filename} 的媒体库记录？`}
+        loading={deleting}
+        onConfirm={handleDelete}
+      />
     </aside>
   );
 }

@@ -20,6 +20,8 @@ import (
 type AListDriver struct {
 	base, root, mode, dav string
 	username, password    string
+	allowPrivate          bool
+	client                *http.Client
 	mu                    sync.RWMutex
 	token                 string
 }
@@ -49,9 +51,18 @@ func newAList(config map[string]any) (domain.StorageDriver, error) {
 	if err != nil {
 		return nil, err
 	}
+	allowPrivate := hostIsLocalOrPrivate(base)
+	if err := validateTargetURLSafety(base, allowPrivate); err != nil {
+		return nil, fmt.Errorf("invalid AList base_url: %w", err)
+	}
+	client := alistPublicClient
+	if allowPrivate {
+		client = alistPrivateClient
+	}
 	return &AListDriver{
 		base: base, root: "/" + root, mode: mode, dav: strings.TrimRight(base+"/"+escapedPath(dav), "/"),
 		username: setting(config, "username"), password: setting(config, "password"), token: setting(config, "token"),
+		allowPrivate: allowPrivate, client: client,
 	}, nil
 }
 
@@ -106,7 +117,7 @@ func (d *AListDriver) call(ctx context.Context, route, token string, in, out any
 	if token != "" {
 		req.Header.Set("Authorization", token)
 	}
-	resp, err := doRequest(req, body)
+	resp, err := doRequestWithClient(d.client, req, body)
 	if err != nil {
 		return err
 	}
@@ -258,6 +269,9 @@ func (d *AListDriver) PresignGet(ctx context.Context, name string, _ time.Durati
 	if !httpURL(info.RawURL) {
 		return "", false, errors.New("invalid AList raw URL")
 	}
+	if err := validateTargetURLSafety(info.RawURL, d.allowPrivate); err != nil {
+		return "", false, err
+	}
 	// The backing provider controls expiration of raw links.
 	return info.RawURL, true, nil
 }
@@ -303,7 +317,7 @@ func (d *AListDriver) download(ctx context.Context, name, span string, start, en
 	if span != "" {
 		req.Header.Set("Range", span)
 	}
-	resp, err := doRequest(req, nil)
+	resp, err := doRequestWithClient(d.client, req, nil)
 	if err != nil {
 		return nil, -1, err
 	}

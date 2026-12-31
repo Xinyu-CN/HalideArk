@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"luminavault/backend/internal/cache"
@@ -33,6 +34,45 @@ type MediaRequest struct {
 	UserAgent string
 }
 
+type renderedImageResult struct {
+	data        []byte
+	contentType string
+}
+
+type renderFlightCall struct {
+	done chan struct{}
+	res  renderedImageResult
+	err  error
+}
+
+type renderFlightGroup struct {
+	mu    sync.Mutex
+	calls map[string]*renderFlightCall
+}
+
+func (g *renderFlightGroup) do(key string, fn func() (renderedImageResult, error)) (renderedImageResult, error) {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[string]*renderFlightCall)
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		<-c.done
+		return c.res, c.err
+	}
+	c := &renderFlightCall{done: make(chan struct{})}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	c.res, c.err = fn()
+
+	g.mu.Lock()
+	delete(g.calls, key)
+	g.mu.Unlock()
+	close(c.done)
+	return c.res, c.err
+}
+
 // MediaDeliveryService enforces strict traffic isolation between private originals,
 // Public Edge CDN derivatives, and dynamically blind-watermarked share derivatives.
 type MediaDeliveryService struct {
@@ -43,6 +83,7 @@ type MediaDeliveryService struct {
 	derivatives *cache.DerivativeStore
 	shareLRU    *cache.DiskLRU
 	shares      *ShareAlbumService
+	renderGroup renderFlightGroup
 }
 
 // NewMediaDeliveryService constructs a MediaDeliveryService.
@@ -217,17 +258,32 @@ func (s *MediaDeliveryService) ServePublicMedia(ctx context.Context, w http.Resp
 			return nil
 		}
 		if s.derivatives != nil {
-			if previewData, derr := s.derivatives.Read(asset.ID, cache.DerivativePreview); derr == nil {
-				wmData, werr := s.media.ApplyVisibleWatermark(ctx, previewData, domain.VisibleWatermarkOptions{Text: album.WatermarkText})
-				if werr == nil && len(wmData) > 0 {
-					ct := detectImageContentType(wmData, "image/webp")
-					_ = s.shareLRU.Put(key, wmData, ct)
-					w.Header().Set("X-Lumina-Cache", "MISS")
-					w.Header().Set("Content-Type", ct)
-					w.Header().Set("Cache-Control", "public, max-age=3600")
-					http.ServeContent(w, r, asset.OriginalFilename, asset.UpdatedAt, bytes.NewReader(wmData))
-					return nil
+			res, rerr := s.renderGroup.do(key, func() (renderedImageResult, error) {
+				if hit, ok := s.shareLRU.Open(key); ok {
+					data, err := io.ReadAll(hit.File)
+					_ = hit.File.Close()
+					if err == nil && len(data) > 0 {
+						return renderedImageResult{data: data, contentType: hit.ContentType}, nil
+					}
 				}
+				previewData, derr := s.derivatives.Read(asset.ID, cache.DerivativePreview)
+				if derr != nil {
+					return renderedImageResult{}, derr
+				}
+				wmData, werr := s.media.ApplyVisibleWatermark(context.WithoutCancel(ctx), previewData, domain.VisibleWatermarkOptions{Text: album.WatermarkText})
+				if werr != nil || len(wmData) == 0 {
+					return renderedImageResult{}, fmt.Errorf("visible watermark failed: %w", werr)
+				}
+				ct := detectImageContentType(wmData, "image/webp")
+				_ = s.shareLRU.Put(key, wmData, ct)
+				return renderedImageResult{data: wmData, contentType: ct}, nil
+			})
+			if rerr == nil && len(res.data) > 0 {
+				w.Header().Set("X-Lumina-Cache", "MISS")
+				w.Header().Set("Content-Type", res.contentType)
+				w.Header().Set("Cache-Control", "public, max-age=3600")
+				http.ServeContent(w, r, asset.OriginalFilename, asset.UpdatedAt, bytes.NewReader(res.data))
+				return nil
 			}
 		}
 	}
@@ -338,43 +394,56 @@ func (s *MediaDeliveryService) ServeShareMedia(ctx context.Context, w http.Respo
 		}
 	}
 
-	srcData, err := s.readPhotoSourceBytes(ctx, asset)
-	if err != nil {
-		return err
+	if s.media == nil {
+		return fmt.Errorf("media processor is not configured")
 	}
-	var visOpts *domain.VisibleWatermarkOptions
-	if sh.EnableVisibleWatermark && wmText != "" {
-		visOpts = &domain.VisibleWatermarkOptions{Text: wmText}
-	}
-	var rendered []byte
-	var contentType string
-	if s.media != nil {
-		rendered, contentType, err = s.media.RenderShareImage(ctx, srcData, domain.ShareRenderOptions{
+	res, err := s.renderGroup.do(cacheKey, func() (renderedImageResult, error) {
+		if s.shareLRU != nil {
+			if hit, ok := s.shareLRU.Open(cacheKey); ok {
+				data, rerr := io.ReadAll(hit.File)
+				_ = hit.File.Close()
+				if rerr == nil && len(data) > 0 {
+					return renderedImageResult{data: data, contentType: hit.ContentType}, nil
+				}
+			}
+		}
+		renderCtx := context.WithoutCancel(ctx)
+		srcData, rerr := s.readPhotoSourceBytes(renderCtx, asset)
+		if rerr != nil {
+			return renderedImageResult{}, rerr
+		}
+		var visOpts *domain.VisibleWatermarkOptions
+		if sh.EnableVisibleWatermark && wmText != "" {
+			visOpts = &domain.VisibleWatermarkOptions{Text: wmText}
+		}
+		rendered, contentType, rerr := s.media.RenderShareImage(renderCtx, srcData, domain.ShareRenderOptions{
 			MaxEdge:          maxEdge,
 			OutputFormat:     outFormat,
 			Quality:          quality,
 			VisibleWatermark: visOpts,
 			BlindShareCode:   blindCode,
 		})
-		if err != nil {
-			return err
+		if rerr != nil {
+			return renderedImageResult{}, rerr
 		}
-	} else {
-		return fmt.Errorf("media processor is not configured")
-	}
-	if contentType == "" {
-		contentType = detectImageContentType(rendered, "image/"+outFormat)
-	}
-	if s.shareLRU != nil {
-		_ = s.shareLRU.Put(cacheKey, rendered, contentType)
+		if contentType == "" {
+			contentType = detectImageContentType(rendered, "image/"+outFormat)
+		}
+		if s.shareLRU != nil {
+			_ = s.shareLRU.Put(cacheKey, rendered, contentType)
+		}
+		return renderedImageResult{data: rendered, contentType: contentType}, nil
+	})
+	if err != nil {
+		return err
 	}
 	w.Header().Set("X-Lumina-Cache", "MISS")
-	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Type", res.contentType)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	if req.Download {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeDownloadName(asset.OriginalFilename, contentType)))
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeDownloadName(asset.OriginalFilename, res.contentType)))
 	}
-	http.ServeContent(w, r, asset.OriginalFilename, asset.UpdatedAt, bytes.NewReader(rendered))
+	http.ServeContent(w, r, asset.OriginalFilename, asset.UpdatedAt, bytes.NewReader(res.data))
 	return nil
 }
 
@@ -567,33 +636,24 @@ func (s *MediaDeliveryService) pickBestReplica(ctx context.Context, asset *domai
 		rep domain.AssetReplica
 		ep  domain.StorageEndpoint
 	}
-	var healthy, syncing []candidate
+	var healthy []candidate
 	for _, r := range asset.Replicas {
-		if r.ComponentType != component {
+		if r.ComponentType != component || r.Status != domain.ReplicaStatusHealthy {
 			continue
 		}
 		ep, ok := epMap[r.EndpointID]
 		if !ok {
 			continue
 		}
-		switch r.Status {
-		case domain.ReplicaStatusHealthy:
-			healthy = append(healthy, candidate{rep: r, ep: ep})
-		case domain.ReplicaStatusSyncing:
-			syncing = append(syncing, candidate{rep: r, ep: ep})
-		}
+		healthy = append(healthy, candidate{rep: r, ep: ep})
 	}
-	pool := healthy
-	if len(pool) == 0 {
-		pool = syncing
-	}
-	if len(pool) == 0 {
+	if len(healthy) == 0 {
 		return nil, nil, domain.ErrNotFound
 	}
-	sort.Slice(pool, func(i, j int) bool {
-		return pool[i].ep.ReadPriority < pool[j].ep.ReadPriority
+	sort.Slice(healthy, func(i, j int) bool {
+		return healthy[i].ep.ReadPriority < healthy[j].ep.ReadPriority
 	})
-	return &pool[0].rep, &pool[0].ep, nil
+	return &healthy[0].rep, &healthy[0].ep, nil
 }
 
 func parseSingleByteRange(header string, size int64) (int64, int64, bool) {

@@ -303,12 +303,12 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 					}
 				}
 				if pb, pw, ph, perr := s.media.ExtractVideoPoster(ctx, tmpPath); perr == nil && len(pb) > 0 {
-					posterBytes = pb
 					if asset.Width == 0 {
 						asset.Width, asset.Height = pw, ph
 					}
 					if dr, derr := s.media.GenerateDerivatives(ctx, pb, domain.DerivativeOptions{ThumbMaxEdge: 600, PreviewMaxEdge: 2048}); derr == nil && dr != nil {
 						thumbBytes, previewBytes = dr.ThumbWebP, dr.PreviewWebP
+						posterBytes = dr.PreviewWebP
 						asset.ThumbHash = dr.ThumbHash
 					}
 				}
@@ -352,7 +352,7 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 			continue
 		}
 		sz := actualSize
-		_, _ = s.store.UpsertReplica(ctx, domain.AssetReplica{
+		if _, rerr := s.store.UpsertReplica(ctx, domain.AssetReplica{
 			AssetID:        created.ID,
 			EndpointID:     ep.ID,
 			ComponentType:  domain.ComponentPrimary,
@@ -362,7 +362,12 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 			ActualSize:     &sz,
 			Status:         domain.ReplicaStatusHealthy,
 			LastVerifiedAt: &now,
-		})
+		}); rerr != nil {
+			_ = s.store.DeleteAsset(ctx, created.ID)
+			job.FailedCount++
+			slog.Warn("scan replica insert failed", "path", entry.RelPath, "err", rerr)
+			continue
+		}
 
 		if job.OffloadCompute {
 			if terr := s.ext.EnqueueDerivativeTask(ctx, created.ID); terr == nil {
@@ -389,7 +394,7 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 
 		if s.replicator != nil {
 			for _, peer := range peerEndpoints {
-				_, _ = s.store.UpsertReplica(ctx, domain.AssetReplica{
+				if _, rerr := s.store.UpsertReplica(ctx, domain.AssetReplica{
 					AssetID:        created.ID,
 					EndpointID:     peer.ID,
 					ComponentType:  domain.ComponentPrimary,
@@ -397,18 +402,21 @@ func (s *ScanService) executeScan(ctx context.Context, job domain.StorageScanJob
 					ExpectedBlake3: digest,
 					ExpectedSize:   actualSize,
 					Status:         domain.ReplicaStatusSyncing,
-				})
-				_ = s.replicator.Enqueue(domain.ReplicationTask{
-					AssetID:        created.ID,
-					ComponentType:  domain.ComponentPrimary,
-					SourceEndpoint: ep,
-					SourceRelPath:  entry.RelPath,
-					TargetEndpoint: peer,
-					TargetRelPath:  entry.RelPath,
-					ExpectedBlake3: digest,
-					ExpectedSize:   actualSize,
-					ContentType:    created.MimeType,
-				})
+				}); rerr == nil {
+					if qerr := s.replicator.Enqueue(domain.ReplicationTask{
+						AssetID:        created.ID,
+						ComponentType:  domain.ComponentPrimary,
+						SourceEndpoint: ep,
+						SourceRelPath:  entry.RelPath,
+						TargetEndpoint: peer,
+						TargetRelPath:  entry.RelPath,
+						ExpectedBlake3: digest,
+						ExpectedSize:   actualSize,
+						ContentType:    created.MimeType,
+					}); qerr != nil {
+						_ = s.store.UpdateReplicaStatusByKey(ctx, created.ID, peer.ID, domain.ComponentPrimary, domain.ReplicaStatusFailed, nil, qerr.Error())
+					}
+				}
 			}
 		}
 

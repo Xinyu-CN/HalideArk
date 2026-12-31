@@ -599,12 +599,12 @@ func (r *Runner) processAndCommit(ctx context.Context, primary, motion *localFil
 	if r.opts.ComputeMode != "defer" && r.media != nil {
 		if primary.isVideo {
 			if pb, pw, ph, err := r.media.ExtractVideoPoster(ctx, primary.absPath); err == nil && len(pb) > 0 {
-				posterPNG = pb
 				if manifest.Width == 0 {
 					manifest.Width, manifest.Height = pw, ph
 				}
 				if dr, derr := r.media.GenerateDerivatives(ctx, pb, domain.DerivativeOptions{ThumbMaxEdge: 600, PreviewMaxEdge: 2048}); derr == nil && dr != nil {
 					thumbWebP, previewWebP = dr.ThumbWebP, dr.PreviewWebP
+					posterPNG = dr.PreviewWebP
 					manifest.ThumbHash = dr.ThumbHash
 				}
 			}
@@ -747,13 +747,30 @@ func (r *Runner) ClaimAndProcessOne(ctx context.Context) (bool, error) {
 	meta := service.AgentTaskCompleteInput{TaskID: payload.Task.ID, Width: asset.Width, Height: asset.Height}
 	var thumbWebP, previewWebP, posterPNG []byte
 	if asset.MediaType == domain.MediaTypeVideo {
+		if vm, verr := r.media.InspectVideo(ctx, tmpPath); verr == nil && vm != nil {
+			if vm.Width > 0 && vm.Height > 0 {
+				meta.Width, meta.Height = vm.Width, vm.Height
+			}
+			if vm.DurationMS > 0 {
+				d := vm.DurationMS
+				meta.DurationMS = &d
+			}
+			if vm.VideoCodec != "" {
+				vc := vm.VideoCodec
+				meta.VideoCodec = &vc
+			}
+			if vm.FPS > 0 {
+				fps := vm.FPS
+				meta.FPS = &fps
+			}
+		}
 		if pb, pw, ph, perr := r.media.ExtractVideoPoster(ctx, tmpPath); perr == nil && len(pb) > 0 {
-			posterPNG = pb
 			if meta.Width == 0 {
 				meta.Width, meta.Height = pw, ph
 			}
 			if dr, derr := r.media.GenerateDerivatives(ctx, pb, domain.DerivativeOptions{ThumbMaxEdge: 600, PreviewMaxEdge: 2048}); derr == nil && dr != nil {
 				thumbWebP, previewWebP = dr.ThumbWebP, dr.PreviewWebP
+				posterPNG = dr.PreviewWebP
 				meta.ThumbHash = dr.ThumbHash
 			}
 		} else if perr != nil {

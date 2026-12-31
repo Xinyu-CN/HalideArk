@@ -294,3 +294,54 @@ func TestAListWebDAV(t *testing.T) {
 		})
 	}
 }
+
+func TestAListSSRFAndCachedDriverBuilder(t *testing.T) {
+	for _, blocked := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://[fe80::1]/secret",
+	} {
+		if err := validateTargetURLSafety(blocked, true); !errors.Is(err, errBlockedStorageAddress) {
+			t.Errorf("expected metadata URL %q blocked even when allowPrivate=true, got %v", blocked, err)
+		}
+	}
+	if err := validateTargetURLSafety("http://10.0.0.1/file", false); !errors.Is(err, errBlockedStorageAddress) {
+		t.Errorf("expected private URL blocked when allowPrivate=false, got %v", err)
+	}
+	if err := validateTargetURLSafety("http://192.168.1.20:5244/raw", true); err != nil {
+		t.Errorf("expected LAN URL allowed when allowPrivate=true, got %v", err)
+	}
+
+	var calls atomic.Int32
+	builder := NewCachedDriverBuilder(func(ep domain.StorageEndpoint) (domain.StorageDriver, error) {
+		calls.Add(1)
+		return NewDriver(ep)
+	})
+	now := time.Now()
+	ep := domain.StorageEndpoint{
+		ID:         "ep-1",
+		DriverType: domain.EndpointLocal,
+		Config:     map[string]any{"root_path": t.TempDir()},
+		UpdatedAt:  now,
+	}
+	d1, err := builder(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := builder(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d1 != d2 || calls.Load() != 1 {
+		t.Fatalf("expected cached driver reuse, got calls=%d", calls.Load())
+	}
+	ep.Config = map[string]any{"root_path": t.TempDir()}
+	d3, err := builder(ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d3 == d1 || calls.Load() != 2 {
+		t.Fatalf("expected config change to invalidate cache, got calls=%d", calls.Load())
+	}
+}

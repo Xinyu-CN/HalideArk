@@ -16,7 +16,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { StudioShell } from "@/components/studio/studio-shell";
-import { api, ApiError } from "@/lib/api/client";
+import { api, ApiError, isAbortError } from "@/lib/api/client";
 import type { WatermarkTraceResponse } from "@/lib/api/types";
 import { formatBytes, formatDateTime, formatPercent } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -38,14 +38,19 @@ export default function WatermarkTracePage() {
   const [error, setError] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<WatermarkTraceResponse | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const extractAbortRef = React.useRef<AbortController | null>(null);
 
   React.useEffect(() => {
     return () => {
+      extractAbortRef.current?.abort();
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
 
   const selectFile = async (selected: File) => {
+    extractAbortRef.current?.abort();
+    const controller = new AbortController();
+    extractAbortRef.current = controller;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(selected);
     setPreviewUrl(URL.createObjectURL(selected));
@@ -53,12 +58,15 @@ export default function WatermarkTracePage() {
     setError(null);
     setExtracting(true);
     try {
-      const trace = await api.extractWatermark(selected);
-      setResult(trace);
+      const trace = await api.extractWatermark(selected, controller.signal);
+      if (!controller.signal.aborted) setResult(trace);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err instanceof ApiError ? err.message : "盲水印提取失败。");
     } finally {
-      setExtracting(false);
+      if (extractAbortRef.current === controller) {
+        setExtracting(false);
+      }
     }
   };
 

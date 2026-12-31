@@ -73,10 +73,12 @@ func run() error {
 
 	store := repo.NewStore(pool)
 	tokens := auth.NewManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
+	storage.SetTempDir(cfg.UploadTmpDir)
+	driverBuilder := storage.NewCachedDriverBuilder(storage.NewDriver)
 
 	var services *service.Services
 	replicator := storage.NewAsyncReplicationManager(
-		storage.NewDriver,
+		driverBuilder,
 		func(cbCtx context.Context, task domain.ReplicationTask, status domain.ReplicaStatus, actualSize *int64, errMsg string) error {
 			return services.Storage.HandleReplicationCallback(cbCtx, task, status, actualSize, errMsg)
 		},
@@ -96,15 +98,16 @@ func run() error {
 		MediaProcessor:  mediapipe.New(),
 		LivePhotoPairer: mediapipe.NewLivePhotoPairer(),
 		Watermarker:     watermark.New(),
-		DriverBuilder:   storage.NewDriver,
+		DriverBuilder:   driverBuilder,
 		PathResolver:    storage.RelativePathResolver{},
 		Replicator:      replicator,
-		Scrubber:        scrubber.New(storage.NewDriver),
+		Scrubber:        scrubber.New(driverBuilder).WithTempDir(cfg.UploadTmpDir),
 	}
 	services = service.NewServices(svcDeps)
 	replicator.Start(ctx)
 	defer replicator.Stop()
 	services.Storage.StartLightScrubScheduler(ctx, cfg.ScrubLightInterval)
+	services.Upload.StartSessionReaper(ctx, 15*time.Minute)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

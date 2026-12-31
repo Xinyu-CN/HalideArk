@@ -215,10 +215,7 @@ func checkSanitization(t *testing.T, icc []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pngPhoto, err := readPhoto(visible, 0)
-	if err != nil || !bytes.Equal(pngPhoto.icc, icc) || bytes.Contains(visible, []byte("eXIf")) {
-		t.Fatalf("visible watermark lost ICC or included EXIF: %v", err)
-	}
+	verifyPrivacy(t, visible, icc, "webp", 600, 900)
 	result, err := p.GenerateDerivatives(ctx, data, domain.DerivativeOptions{VisibleWatermark: wm})
 	if err != nil {
 		t.Fatal(err)
@@ -264,9 +261,9 @@ func TestVisibleContrast(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		img, err := png.Decode(bytes.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
+		img, fmtName, err := image.Decode(bytes.NewReader(data))
+		if err != nil || fmtName != "webp" {
+			t.Fatalf("decode visible watermark webp (%s): %v", fmtName, err)
 		}
 		changed := 0
 		for y := range 480 {
@@ -301,5 +298,22 @@ func TestSmoothWebP(t *testing.T) {
 	found, err := watermark.New().ExtractBytes(out)
 	if err != nil || !found.Found || found.ShareCode != "SH-001" {
 		t.Fatalf("gradient WebP Q75: %+v, %v", found, err)
+	}
+}
+
+func TestFullResShareRenderPreservesDimensionsAbove2048(t *testing.T) {
+	src := testImage(2600, 1800)
+	out, mime, err := New().RenderShareImage(context.Background(), asJPEG(t, src), domain.ShareRenderOptions{
+		MaxEdge:        0,
+		OutputFormat:   "jpeg",
+		Quality:        90,
+		BlindShareCode: "SH-FULL",
+	})
+	if err != nil || mime != "image/jpeg" {
+		t.Fatalf("full-res render failed: mime=%s err=%v", mime, err)
+	}
+	cfg, fmtName, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil || fmtName != "jpeg" || cfg.Width != 2600 || cfg.Height != 1800 {
+		t.Fatalf("expected 2600x1800 jpeg, got %dx%d %s (err=%v)", cfg.Width, cfg.Height, fmtName, err)
 	}
 }

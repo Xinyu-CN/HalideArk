@@ -6,6 +6,7 @@ import { ExternalLink, Pencil, Plus, Trash2 } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -19,7 +20,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { api, ApiError, urls } from "@/lib/api/client";
+import { api, ApiError, isAbortError, urls } from "@/lib/api/client";
 import type { Album, Asset } from "@/lib/api/types";
 
 interface AlbumsDialogProps {
@@ -66,23 +67,32 @@ export function AlbumsDialog({
   const [albumAssets, setAlbumAssets] = React.useState<Asset[]>([]);
   const [loadingDetail, setLoadingDetail] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<Album | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const detailAbortRef = React.useRef<AbortController | null>(null);
 
   const loadDetail = React.useCallback(async (albumId: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
     setLoadingDetail(true);
     try {
-      const detail = await api.getAlbum(albumId);
-      setAlbumAssets(detail.assets);
+      const detail = await api.getAlbum(albumId, controller.signal);
+      if (!controller.signal.aborted) setAlbumAssets(detail.assets);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err instanceof ApiError ? err.message : "加载相册详情失败。");
     } finally {
-      setLoadingDetail(false);
+      if (detailAbortRef.current === controller) setLoadingDetail(false);
     }
   }, []);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      detailAbortRef.current?.abort();
+      return;
+    }
     setError(null);
     setNotice(null);
   }, [open]);
@@ -155,6 +165,7 @@ export function AlbumsDialog({
         setActiveAlbumId(null);
         setAlbumAssets([]);
       }
+      setDeleteTarget(null);
       onChanged();
       setNotice("相册已删除。");
     } catch (err) {
@@ -233,7 +244,7 @@ export function AlbumsDialog({
                           <Button size="icon-sm" variant="ghost" aria-label="编辑相册" onClick={() => startEdit(album)}>
                             <Pencil className="size-3.5" />
                           </Button>
-                          <Button size="icon-sm" variant="ghost" aria-label="删除相册" onClick={() => handleDelete(album.id)}>
+                          <Button size="icon-sm" variant="ghost" aria-label="删除相册" onClick={() => setDeleteTarget(album)}>
                             <Trash2 className="size-3.5" />
                           </Button>
                         </div>
@@ -372,6 +383,13 @@ export function AlbumsDialog({
             </Button>
           </form>
         </div>
+        <ConfirmDialog
+          open={!!deleteTarget}
+          onOpenChange={(next) => !next && setDeleteTarget(null)}
+          title="删除相册"
+          description={`确认删除相册「${deleteTarget?.title ?? ""}」？相册内的原始资产不会被删除。`}
+          onConfirm={() => (deleteTarget ? handleDelete(deleteTarget.id) : undefined)}
+        />
       </DialogContent>
     </Dialog>
   );

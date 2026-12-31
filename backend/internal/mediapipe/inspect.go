@@ -99,7 +99,14 @@ func (p *Processor) InspectPhoto(ctx context.Context, data []byte, filename stri
 	if len(meta.ExifRaw) == 0 && len(src.exif) > 0 {
 		parseEXIF(meta, src.exif)
 	}
-	for _, packet := range [][]byte{src.xmp, src.exif, data} {
+	packets := [][]byte{src.xmp, src.exif}
+	const maxRawScan = 2 << 20
+	if len(data) <= 2*maxRawScan {
+		packets = append(packets, data)
+	} else {
+		packets = append(packets, data[:maxRawScan], data[len(data)-maxRawScan:])
+	}
+	for _, packet := range packets {
 		if meta.LiveContentID != nil {
 			break
 		}

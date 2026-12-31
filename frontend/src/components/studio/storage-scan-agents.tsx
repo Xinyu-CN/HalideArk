@@ -6,6 +6,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -61,6 +62,7 @@ export function StorageScanAgentsSection({
   const [issuedPlaintext, setIssuedPlaintext] = React.useState<string | null>(null);
   const [newTokenName, setNewTokenName] = React.useState("");
   const [tokenDialogOpen, setTokenDialogOpen] = React.useState(false);
+  const [revokeTarget, setRevokeTarget] = React.useState<AgentToken | null>(null);
 
   // Scan dialog form
   const [prefix, setPrefix] = React.useState("");
@@ -144,6 +146,7 @@ export function StorageScanAgentsSection({
   const handleRevoke = async (id: string) => {
     try {
       await api.revokeAgentToken(id);
+      setRevokeTarget(null);
       onNotice("已吊销该节点令牌。");
       await loadData();
     } catch (err) {
@@ -315,7 +318,7 @@ export function StorageScanAgentsSection({
                           size="icon-sm"
                           className="size-7"
                           aria-label="吊销令牌"
-                          onClick={() => void handleRevoke(tok.id)}
+                          onClick={() => setRevokeTarget(tok)}
                         >
                           <Trash2 className="size-3.5" />
                         </Button>
@@ -443,6 +446,14 @@ export function StorageScanAgentsSection({
           )}
         </DialogContent>
       </Dialog>
+      <ConfirmDialog
+        open={!!revokeTarget}
+        onOpenChange={(next) => !next && setRevokeTarget(null)}
+        title="吊销节点令牌"
+        description={`确认吊销 Agent 令牌「${revokeTarget?.name ?? ""}」？使用该令牌的节点将立即失去连接权限。`}
+        confirmLabel="确认吊销"
+        onConfirm={() => (revokeTarget ? handleRevoke(revokeTarget.id) : undefined)}
+      />
     </>
   );
 }

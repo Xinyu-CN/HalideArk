@@ -161,6 +161,13 @@ async function attemptRefresh(triggerStartedAt = 0): Promise<boolean> {
   return refreshInFlight;
 }
 
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 export async function ensureFreshSession(minAgeMs = 0): Promise<boolean> {
   if (minAgeMs > 0 && Date.now() - lastRefreshSucceededAt < minAgeMs) {
     return true;
@@ -483,7 +490,7 @@ export const api = {
     request<{ affected_assets: number }>("/assets/batch-tags", { method: "POST", json: body }),
   batchUpdateAssets: (body: BatchUpdateRequest) =>
     request<{ affected_assets: number }>("/assets/batch-update", { method: "POST", json: body }),
-  getAsset: (id: string) => request<Asset>(`/assets/${id}`),
+  getAsset: (id: string, signal?: AbortSignal) => request<Asset>(`/assets/${id}`, { signal }),
   updateAsset: (
     id: string,
     body: {
@@ -499,7 +506,8 @@ export const api = {
   // Albums
   listAlbums: () => request<Album[]>("/albums"),
   createAlbum: (body: AlbumInput) => request<Album>("/albums", { method: "POST", json: body }),
-  getAlbum: (id: string) => request<{ album: Album; assets: Asset[] }>(`/albums/${id}`),
+  getAlbum: (id: string, signal?: AbortSignal) =>
+    request<{ album: Album; assets: Asset[] }>(`/albums/${id}`, { signal }),
   updateAlbum: (id: string, body: AlbumInput) =>
     request<Album>(`/albums/${id}`, { method: "PATCH", json: body }),
   deleteAlbum: (id: string) => request<void>(`/albums/${id}`, { method: "DELETE" }),
@@ -512,26 +520,32 @@ export const api = {
     request<void>(`/albums/${id}/items`, { method: "DELETE", json: { asset_ids: assetIds } }),
 
   // Public gallery
-  getPublicGallery: (query?: { media_type?: MediaType; page?: number; page_size?: number }) =>
+  getPublicGallery: (
+    query?: { media_type?: MediaType; page?: number; page_size?: number },
+    signal?: AbortSignal,
+  ) =>
     request<{ albums: Album[]; assets: PublicAsset[]; total: number }>("/public/gallery", {
       query,
+      signal,
     }),
-  getPublicAlbum: (slug: string) =>
-    request<{ album: Album; assets: PublicAsset[] }>(`/public/albums/${encodeURIComponent(slug)}`),
+  getPublicAlbum: (slug: string, signal?: AbortSignal) =>
+    request<{ album: Album; assets: PublicAsset[] }>(`/public/albums/${encodeURIComponent(slug)}`, {
+      signal,
+    }),
 
   // Shares
   listShares: () => request<ShareLink[]>("/shares"),
   createShare: (body: ShareLinkInput) =>
     request<ShareLink>("/shares", { method: "POST", json: body }),
-  getShareDetail: (id: string) =>
-    request<{ share: ShareLink; access_logs: ShareAccessLog[] }>(`/shares/${id}`),
+  getShareDetail: (id: string, signal?: AbortSignal) =>
+    request<{ share: ShareLink; access_logs: ShareAccessLog[] }>(`/shares/${id}`, { signal }),
   updateShare: (id: string, body: ShareLinkPatch) =>
     request<ShareLink>(`/shares/${id}`, { method: "PATCH", json: body }),
   deleteShare: (id: string) => request<void>(`/shares/${id}`, { method: "DELETE" }),
 
   // Public shares
-  getPublicShareInfo: (token: string) =>
-    request<PublicShareInfo>(`/public/shares/${encodeURIComponent(token)}`),
+  getPublicShareInfo: (token: string, signal?: AbortSignal) =>
+    request<PublicShareInfo>(`/public/shares/${encodeURIComponent(token)}`, { signal }),
   unlockPublicShare: (token: string, password: string) =>
     request<{ unlocked: boolean; unlock_token: string }>(
       `/public/shares/${encodeURIComponent(token)}/unlock`,
@@ -540,17 +554,18 @@ export const api = {
   listPublicShareAssets: (
     token: string,
     query?: { subfolder?: string; media_type?: MediaType; page?: number; page_size?: number },
+    signal?: AbortSignal,
   ) =>
     request<{ items: PublicAsset[]; total: number; subfolders: ShareSubfolder[] }>(
       `/public/shares/${encodeURIComponent(token)}/assets`,
-      { query },
+      { query, signal },
     ),
 
   // Watermark
-  extractWatermark: (file: File) => {
+  extractWatermark: (file: File, signal?: AbortSignal) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return request<WatermarkTraceResponse>("/watermark/extract", { method: "POST", form });
+    return request<WatermarkTraceResponse>("/watermark/extract", { method: "POST", form, signal });
   },
 
   // In-place storage scan & distributed agents

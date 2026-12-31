@@ -128,6 +128,26 @@ func isValidBlake3Hex(s string) bool {
 	return err == nil
 }
 
+func isValidSessionUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func clampChunkSize(size int) int {
 	if size == 0 {
 		return defaultChunkSize
@@ -304,6 +324,10 @@ func (s *UploadService) InitUploadSession(ctx context.Context, in InitUploadSess
 
 // GetUploadSession returns the current status and uploaded part list for a session.
 func (s *UploadService) GetUploadSession(ctx context.Context, sessionID string) (*UploadSessionStatus, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if !isValidSessionUUID(sessionID) {
+		return nil, fmt.Errorf("%w: invalid upload session id", domain.ErrBadRequest)
+	}
 	unlock := s.lockSession(strings.ToLower(sessionID))
 	defer unlock()
 	sess, err := s.sessions.GetUploadSession(ctx, sessionID)
@@ -313,6 +337,7 @@ func (s *UploadService) GetUploadSession(ctx context.Context, sessionID string) 
 	if sess.Status == "OPEN" {
 		if !time.Now().Before(sess.ExpiresAt) {
 			sess, err = s.sessions.UpdateUploadSessionStatus(ctx, sess.ID, "EXPIRED", nil)
+			_ = os.RemoveAll(s.sessionStagingDir(sess.ID))
 		} else {
 			sess, err = s.reconcileSession(ctx, sess)
 		}
@@ -326,6 +351,10 @@ func (s *UploadService) GetUploadSession(ctx context.Context, sessionID string) 
 // PutUploadSessionPart streams one 0-indexed part to disk, verifies exact expected byte length,
 // and atomically records completion in the session's uploaded_chunks array.
 func (s *UploadService) PutUploadSessionPart(ctx context.Context, sessionID string, partNumber int, body io.Reader) (*UploadSessionPartResult, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if !isValidSessionUUID(sessionID) {
+		return nil, fmt.Errorf("%w: invalid upload session id", domain.ErrBadRequest)
+	}
 	if body == nil {
 		return nil, fmt.Errorf("%w: part body is required", domain.ErrBadRequest)
 	}
@@ -347,6 +376,9 @@ func (s *UploadService) PutUploadSessionPart(ctx context.Context, sessionID stri
 	}
 	expected := expectedPartSize(sess.TotalSize, sess.ChunkSize, sess.TotalChunks, partNumber)
 	dir := s.sessionStagingDir(sess.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create upload session dir: %w", err)
+	}
 	tmpPath := partTmpPath(dir, partNumber)
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -396,6 +428,10 @@ func (s *UploadService) PutUploadSessionPart(ctx context.Context, sessionID stri
 // ingests the asset through UploadService.Upload, optionally promotes pair_asset_id to LIVE_PHOTO,
 // marks the session COMPLETED, and cleans up staging files.
 func (s *UploadService) CompleteUploadSession(ctx context.Context, sessionID string) (*domain.Asset, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if !isValidSessionUUID(sessionID) {
+		return nil, fmt.Errorf("%w: invalid upload session id", domain.ErrBadRequest)
+	}
 	unlock := s.lockSession(strings.ToLower(sessionID))
 	defer unlock()
 	sess, err := s.sessions.GetUploadSession(ctx, sessionID)
@@ -410,6 +446,7 @@ func (s *UploadService) CompleteUploadSession(ctx context.Context, sessionID str
 	}
 	if !time.Now().UTC().Before(sess.ExpiresAt) {
 		_, _ = s.sessions.UpdateUploadSessionStatus(ctx, sess.ID, "EXPIRED", nil)
+		_ = os.RemoveAll(s.sessionStagingDir(sess.ID))
 		return nil, fmt.Errorf("%w: upload session has expired", domain.ErrBadRequest)
 	}
 
@@ -541,6 +578,68 @@ func (s *UploadService) CompleteUploadSession(ctx context.Context, sessionID str
 	return asset, nil
 }
 
+type staleSessionReaperStore interface {
+	ExpireStaleUploadSessions(ctx context.Context, now time.Time) ([]string, error)
+}
+
+// SweepExpiredSessions transitions expired upload sessions to EXPIRED and deletes orphaned staging directories.
+func (s *UploadService) SweepExpiredSessions(ctx context.Context) {
+	now := time.Now().UTC()
+	if reaper, ok := s.sessions.(staleSessionReaperStore); ok {
+		if ids, err := reaper.ExpireStaleUploadSessions(ctx, now); err == nil {
+			for _, id := range ids {
+				if isValidSessionUUID(id) {
+					_ = os.RemoveAll(s.sessionStagingDir(id))
+				}
+			}
+		}
+	}
+	sessionsRoot := filepath.Join(s.uploadTmpDir(), "sessions")
+	entries, err := os.ReadDir(sessionsRoot)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		if !isValidSessionUUID(id) {
+			continue
+		}
+		sess, gerr := s.sessions.GetUploadSession(ctx, id)
+		if errors.Is(gerr, domain.ErrNotFound) {
+			if info, ierr := entry.Info(); ierr == nil && now.Sub(info.ModTime()) > sessionTTL {
+				_ = os.RemoveAll(filepath.Join(sessionsRoot, id))
+			}
+			continue
+		}
+		if gerr == nil && (sess.Status == "EXPIRED" || sess.Status == "COMPLETED" || now.Sub(sess.ExpiresAt) > time.Hour) {
+			_ = os.RemoveAll(filepath.Join(sessionsRoot, id))
+		}
+	}
+}
+
+// StartSessionReaper runs SweepExpiredSessions on startup and periodically until ctx is canceled.
+func (s *UploadService) StartSessionReaper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 15 * time.Minute
+	}
+	go func() {
+		s.SweepExpiredSessions(ctx)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.SweepExpiredSessions(ctx)
+			}
+		}
+	}()
+}
+
 // memUploadSessionStore provides a concurrent-safe in-memory UploadSessionStore fallback
 // when the configured Store does not implement UploadSessionStore (such as lightweight test mocks).
 type memUploadSessionStore struct {
@@ -654,6 +753,9 @@ func (m *memUploadSessionStore) UpdateUploadSessionStatus(_ context.Context, ses
 	if !ok {
 		return nil, domain.ErrNotFound
 	}
+	if status == "COMPLETING" && s.Status != "OPEN" {
+		return nil, domain.ErrConflict
+	}
 	s.Status = status
 	if assetID != nil {
 		id := *assetID
@@ -661,4 +763,19 @@ func (m *memUploadSessionStore) UpdateUploadSessionStatus(_ context.Context, ses
 	}
 	s.UpdatedAt = time.Now().UTC()
 	return cloneUploadSession(s), nil
+}
+
+func (m *memUploadSessionStore) ExpireStaleUploadSessions(_ context.Context, now time.Time) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ids []string
+	for id, s := range m.sessions {
+		if (s.Status == "OPEN" && !now.Before(s.ExpiresAt)) ||
+			(s.Status == "COMPLETING" && !now.Add(-time.Hour).Before(s.ExpiresAt)) {
+			s.Status = "EXPIRED"
+			s.UpdatedAt = now
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }

@@ -1,6 +1,29 @@
 import Foundation
 
+final class RedirectAuthStripDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var redirected = request
+        let origURL = task.originalRequest?.url
+        let nextURL = request.url
+        let sameOrigin = origURL?.scheme?.lowercased() == nextURL?.scheme?.lowercased()
+            && origURL?.host?.lowercased() == nextURL?.host?.lowercased()
+            && origURL?.port == nextURL?.port
+        let staysInAPI = nextURL?.path.contains("/api/v1/") == true
+        if !sameOrigin || !staysInAPI {
+            redirected.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(redirected)
+    }
+}
+
 final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    private let redirectDelegate = RedirectAuthStripDelegate()
     private let onProgress: @Sendable (Int64, Int64) -> Void
 
     init(onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
@@ -16,9 +39,34 @@ final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     ) {
         onProgress(totalBytesSent, totalBytesExpectedToSend)
     }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        redirectDelegate.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: completionHandler
+        )
+    }
 }
 
 public actor HalideArkAPIClient: APIClientProtocol {
+    private static let defaultManagedSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 900
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: config, delegate: RedirectAuthStripDelegate(), delegateQueue: nil)
+    }()
+
     private let session: URLSession
     private let keychain: KeychainStoreProtocol
     private let tokenRefreshActor: TokenRefreshActor
@@ -26,12 +74,13 @@ public actor HalideArkAPIClient: APIClientProtocol {
 
     public init(
         keychain: KeychainStoreProtocol = KeychainStore(),
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         serverURL: URL? = nil
     ) {
+        let resolvedSession = session ?? Self.defaultManagedSession
         self.keychain = keychain
-        self.session = session
-        self.tokenRefreshActor = TokenRefreshActor(keychain: keychain, session: session)
+        self.session = resolvedSession
+        self.tokenRefreshActor = TokenRefreshActor(keychain: keychain, session: resolvedSession)
         self.serverURL = (serverURL ?? keychain.load().flatMap { URL(string: $0.serverURL) })
             .flatMap(HalideHTTP.normalize)
     }
@@ -47,8 +96,30 @@ public actor HalideArkAPIClient: APIClientProtocol {
         return try? await json("auth/me")
     }
 
+    public func restoreSessionDetailed() async -> SessionRestoreResult {
+        guard let serverURL, let creds = keychain.load(), creds.matches(serverURL) else {
+            return .unauthenticated
+        }
+        do {
+            let user: AdminUser = try await json("auth/me", timeout: 10)
+            return .authenticated(user)
+        } catch HalideAPIError.unauthorized {
+            return .unauthenticated
+        } catch {
+            guard keychain.load()?.matches(serverURL) == true else {
+                return .unauthenticated
+            }
+            return .offlineCached(
+                username: creds.username.isEmpty ? "admin" : creds.username,
+                serverURL: serverURL,
+                message: error.localizedDescription
+            )
+        }
+    }
+
     public func checkHealth(serverURL: URL) async throws -> (HealthResponse, Int) {
-        let request = URLRequest(url: try HalideHTTP.url(serverURL, "health"))
+        var request = URLRequest(url: try HalideHTTP.url(serverURL, "health"))
+        request.timeoutInterval = 8
         let start = ContinuousClock.now
         let (data, http) = try await HalideHTTP.send(request, using: session)
         let elapsed = start.duration(to: .now).components
@@ -162,20 +233,62 @@ public actor HalideArkAPIClient: APIClientProtocol {
 
     public func fetchThumbnailData(assetID: String, isPublic: Bool) async throws -> Data {
         let path = (isPublic ? "public/" : "") + "assets/\(segment(assetID))/thumb"
-        return try await execute(makeRequest(path), authenticated: !isPublic)
+        return try await execute(makeRequest(path, timeout: 30), authenticated: !isPublic)
+    }
+
+    public func fetchRemoteData(pathOrURL: String) async throws -> Data {
+        guard let url = resolve(pathOrURL, against: serverURL) else {
+            throw HalideAPIError.invalidBaseURL
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        let (data, http) = try await HalideHTTP.send(request, using: session)
+        try HalideHTTP.validate(http, data: data)
+        return data
     }
 
     public func fetchImageData(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> Data {
         let path = (isPublic ? "public/" : "") + "assets/\(segment(assetID))/media"
         let query = isPublic ? [] : [URLQueryItem(name: "variant", value: variant.rawValue)]
-        return try await execute(makeRequest(path, query: query), authenticated: !isPublic)
+        return try await execute(makeRequest(path, query: query, timeout: 120), authenticated: !isPublic)
     }
 
     public func downloadImageToTempFile(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> URL {
+        try await downloadImageToTempFile(assetID: assetID, variant: variant, isPublic: isPublic, overridePathOrURL: nil)
+    }
+
+    public func downloadImageToTempFile(
+        assetID: String,
+        variant: MediaVariant,
+        isPublic: Bool,
+        overridePathOrURL: String?
+    ) async throws -> URL {
+        if isPublic, let overridePathOrURL, !overridePathOrURL.isEmpty,
+           let resolved = resolve(overridePathOrURL, against: serverURL) {
+            var request = URLRequest(url: resolved)
+            request.timeoutInterval = 300
+            return try await downloadToTempFile(request, authenticated: false)
+        }
         let path = (isPublic ? "public/" : "") + "assets/\(segment(assetID))/media"
         let query = isPublic ? [] : [URLQueryItem(name: "variant", value: variant.rawValue)]
-        let request = try makeRequest(path, query: query)
+        let request = try makeRequest(path, query: query, timeout: 300)
         return try await downloadToTempFile(request, authenticated: !isPublic)
+    }
+
+    public func downloadSignedFileToTemp(
+        assetID: String,
+        component: ComponentType,
+        variant: MediaVariant
+    ) async throws -> URL {
+        let signed = try await fetchSignedStreamURL(
+            assetID: assetID,
+            component: component,
+            variant: variant,
+            download: true
+        )
+        var request = URLRequest(url: signed)
+        request.timeoutInterval = 600
+        return try await downloadToTempFile(request, authenticated: false)
     }
 
     public func fetchSignedStreamURL(
@@ -249,6 +362,7 @@ public actor HalideArkAPIClient: APIClientProtocol {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 600
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(String(contentLength), forHTTPHeaderField: "Content-Length")
@@ -269,14 +383,37 @@ public actor HalideArkAPIClient: APIClientProtocol {
     }
 
     public func uploadSessionPart(sessionID: String, partNumber: Int, data: Data) async throws -> UploadPartResponse {
-        var request = try makeRequest("assets/upload-sessions/\(segment(sessionID))/parts/\(partNumber)", method: "PUT")
+        var request = try makeRequest(
+            "assets/upload-sessions/\(segment(sessionID))/parts/\(partNumber)",
+            method: "PUT",
+            timeout: 600
+        )
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.httpBody = data
         return try HalideHTTP.decode(UploadPartResponse.self, from: await execute(request))
     }
 
+    public func uploadSessionPartFile(
+        sessionID: String,
+        partNumber: Int,
+        fileURL: URL,
+        byteCount: Int64,
+        onProgress: (@Sendable (Int64, Int64) -> Void)?
+    ) async throws -> UploadPartResponse {
+        var request = try makeRequest(
+            "assets/upload-sessions/\(segment(sessionID))/parts/\(partNumber)",
+            method: "PUT",
+            timeout: 600
+        )
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(String(byteCount), forHTTPHeaderField: "Content-Length")
+        let delegate: UploadProgressDelegate? = onProgress.map { UploadProgressDelegate(onProgress: $0) }
+        let data = try await execute(request, file: fileURL, delegate: delegate)
+        return try HalideHTTP.decode(UploadPartResponse.self, from: data)
+    }
+
     public func completeUploadSession(id: String) async throws -> AssetItem {
-        try await json("assets/upload-sessions/\(segment(id))/complete", method: "POST")
+        try await json("assets/upload-sessions/\(segment(id))/complete", method: "POST", timeout: 600)
     }
 
     // MARK: - Sharing, storage and maintenance
@@ -290,7 +427,7 @@ public actor HalideArkAPIClient: APIClientProtocol {
     public func fetchStorageEndpoints() async throws -> [StorageEndpoint] { try await list("storage/endpoints") }
 
     public func testStorageEndpoint(id: String) async throws -> StorageTestResult {
-        try await json("storage/endpoints/\(segment(id))/test", method: "POST")
+        try await json("storage/endpoints/\(segment(id))/test", method: "POST", timeout: 120)
     }
 
     public func fetchStoragePolicies() async throws -> [StoragePolicy] { try await list("storage/policies") }
@@ -343,6 +480,7 @@ public actor HalideArkAPIClient: APIClientProtocol {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 120
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(String(contentLength), forHTTPHeaderField: "Content-Length")
@@ -362,10 +500,15 @@ public actor HalideArkAPIClient: APIClientProtocol {
     }
 
     private func makeRequest(
-        _ path: String, method: String = "GET", query: [URLQueryItem] = [], body: (any Encodable)? = nil
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        body: (any Encodable)? = nil,
+        timeout: TimeInterval = 30
     ) throws -> URLRequest {
         var request = URLRequest(url: try HalideHTTP.url(requireServerURL(), path, query: query))
         request.httpMethod = method
+        request.timeoutInterval = timeout
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try HalideJSON.makeEncoder().encode(body)
@@ -378,15 +521,23 @@ public actor HalideArkAPIClient: APIClientProtocol {
         return result ?? []
     }
 
-    private func post<Response: Decodable>(_ path: String, _ body: some Encodable) async throws -> Response {
-        let request = try makeRequest(path, method: "POST", body: body)
+    private func post<Response: Decodable>(
+        _ path: String,
+        _ body: some Encodable,
+        timeout: TimeInterval = 30
+    ) async throws -> Response {
+        let request = try makeRequest(path, method: "POST", body: body, timeout: timeout)
         return try HalideHTTP.decode(Response.self, from: await execute(request))
     }
 
     private func json<Response: Decodable>(
-        _ path: String, method: String = "GET", query: [URLQueryItem] = [], authenticated: Bool = true
+        _ path: String,
+        method: String = "GET",
+        query: [URLQueryItem] = [],
+        authenticated: Bool = true,
+        timeout: TimeInterval = 30
     ) async throws -> Response {
-        var request = try makeRequest(path, method: method, query: query)
+        var request = try makeRequest(path, method: method, query: query, timeout: timeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data = try await execute(request, authenticated: authenticated)
         return try HalideHTTP.decode(Response.self, from: data)
@@ -471,7 +622,10 @@ public actor HalideArkAPIClient: APIClientProtocol {
         options: UploadBatchOptions,
         liveContentID: String?
     ) async throws -> (url: URL, size: Int64) {
-        let tempURL = FileManager.default.temporaryDirectory
+        let multipartDir = FileManager.default.temporaryDirectory
+            .appending(path: "HalideArkMultipart", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: multipartDir, withIntermediateDirectories: true)
+        let tempURL = multipartDir
             .appendingPathComponent("halideark-multipart-\(UUID().uuidString).tmp")
         FileManager.default.createFile(atPath: tempURL.path, contents: nil)
 

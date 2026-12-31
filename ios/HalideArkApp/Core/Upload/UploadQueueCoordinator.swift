@@ -36,8 +36,11 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
         let container = try modelContainer ?? ModelContainer(for: PersistedUploadTask.self, SyncedAssetRecord.self)
         self.modelContainer = container
         self.modelExecutor = DefaultSerialModelExecutor(modelContext: ModelContext(container))
-        let directory = URL.applicationSupportDirectory.appending(path: "HalideArkUploads", directoryHint: .isDirectory)
+        var directory = URL.applicationSupportDirectory.appending(path: "HalideArkUploads", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? directory.setResourceValues(resourceValues)
         self.staging = directory
     }
 
@@ -54,6 +57,7 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
             for task in tasks where task.state.isActive { task.state = .queued }
             try modelContext.save()
             loaded = true
+            sweepOrphanedTemporaryFiles()
             monitor.pathUpdateHandler = { [weak self] path in
                 let connected = path.status == .satisfied
                 let unmetered = connected && !path.isExpensive && !path.isConstrained
@@ -186,8 +190,50 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
         guard openQueue() else { return }
         let finished = tasks.filter { $0.state.isFinished }
         tasks.removeAll { $0.state.isFinished }
-        for task in finished { modelContext.delete(task) }
+        for task in finished {
+            if task.phAssetIdentifier == nil {
+                try? FileManager.default.removeItem(at: staging.appending(path: task.id.uuidString))
+            }
+            modelContext.delete(task)
+        }
         publish()
+        sweepOrphanedTemporaryFiles()
+    }
+
+    private func sweepOrphanedTemporaryFiles() {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+
+        // Sweep leftover PhotoKit extraction and multipart body staging folders from previous launches.
+        for sub in [PhotoKitExtractor.tempSubdirectoryName, "HalideArkMultipart"] {
+            let dir = tempRoot.appending(path: sub, directoryHint: .isDirectory)
+            try? fm.removeItem(at: dir)
+        }
+
+        // Sweep legacy top-level temporary files prefixed by HalideArk.
+        if let tempEntries = try? fm.contentsOfDirectory(at: tempRoot, includingPropertiesForKeys: nil) {
+            for entry in tempEntries {
+                let name = entry.lastPathComponent
+                if name.hasPrefix("HALIDE_")
+                    || name.hasPrefix("halideark-multipart-")
+                    || name.hasPrefix("halideark-wm-")
+                    || name.hasPrefix("halideark-img-")
+                    || name.hasPrefix("halideark-dl-") {
+                    try? fm.removeItem(at: entry)
+                }
+            }
+        }
+
+        // Sweep staged local files that no longer belong to any unfinished task.
+        let activeLocalIDs = Set(
+            tasks.filter { !$0.state.isFinished && $0.phAssetIdentifier == nil }
+                .map { $0.id.uuidString }
+        )
+        if let stagedEntries = try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil) {
+            for entry in stagedEntries where !activeLocalIDs.contains(entry.lastPathComponent) {
+                try? fm.removeItem(at: entry)
+            }
+        }
     }
 
     private var canTransmitNow: Bool {
@@ -297,7 +343,9 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
         guard !files.isEmpty else { return }
         do {
             try Task.checkCancellation()
-            let response = try await api.precheck(items: files.map(\.item))
+            let response = try await APIClientStubRetry.run {
+                try await self.api.precheck(items: files.map(\.item))
+            }
             for file in files {
                 try Task.checkCancellation()
                 guard let task = tasks.first(where: { $0.id == file.id }) else { continue }
@@ -338,6 +386,76 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
 
     private func upload(_ file: Prepared, snapshot: UploadTaskSnapshot, options: UploadBatchOptions) async throws -> AssetItem {
         let mime = HalideArkAPIClient.inferMimeType(forFilename: snapshot.filename)
+        let totalSize = max(snapshot.totalBytes, file.size)
+
+        if snapshot.isLivePhoto,
+           let motionURL = file.photo?.motionFileURL,
+           (file.size >= Self.multipartLimit || totalSize >= Self.multipartLimit) {
+            let primaryAsset: AssetItem
+            if file.size >= Self.multipartLimit {
+                let primaryReq = UploadSessionInitRequest(
+                    filename: snapshot.filename,
+                    relPath: snapshot.relPath,
+                    mimeType: mime,
+                    blake3: file.item.blake3,
+                    totalSize: file.size,
+                    uploadSource: options.uploadSource,
+                    flattenCameraDirs: options.flattenCameraDirs,
+                    policyID: options.policyID,
+                    endpointIDs: options.manualEndpointIDs,
+                    tags: options.tags,
+                    isPublic: options.isPublic
+                )
+                primaryAsset = try await api.uploadResumable(fileURL: file.url, request: primaryReq) { bytes in
+                    await self.progress(file.id, bytes)
+                }
+            } else {
+                primaryAsset = try await APIClientStubRetry.run {
+                    try await self.api.uploadMultipart(
+                        fileURL: file.url,
+                        filename: snapshot.filename,
+                        mimeType: mime,
+                        motionFileURL: nil,
+                        motionFilename: nil,
+                        relPath: snapshot.relPath,
+                        options: options,
+                        liveContentID: file.photo?.liveContentID
+                    ) { [weak self] sent, expected in
+                        guard expected > 0 else { return }
+                        let bytes = Int64(Double(file.size) * min(1, Double(sent) / Double(expected)))
+                        Task { await self?.progress(file.id, bytes) }
+                    }
+                }
+            }
+
+            if primaryAsset.mediaType == .livePhoto {
+                return primaryAsset
+            }
+
+            let motionHash = try await Self.hash(motionURL)
+            let motionName = file.photo?.motionFilename.flatMap { $0.isEmpty ? nil : $0 } ?? motionURL.lastPathComponent
+            let dirPrefix = (snapshot.relPath as NSString).deletingLastPathComponent
+            let motionRelPath = dirPrefix.isEmpty ? motionName : "\(dirPrefix)/\(motionName)"
+            let motionReq = UploadSessionInitRequest(
+                filename: motionName,
+                relPath: motionRelPath,
+                mimeType: HalideArkAPIClient.inferMimeType(forFilename: motionName),
+                blake3: motionHash.hex,
+                totalSize: motionHash.size,
+                uploadSource: options.uploadSource,
+                flattenCameraDirs: options.flattenCameraDirs,
+                policyID: options.policyID,
+                endpointIDs: options.manualEndpointIDs,
+                tags: options.tags,
+                pairAssetID: primaryAsset.id,
+                isPublic: options.isPublic
+            )
+            let primarySize = file.size
+            return try await api.uploadResumable(fileURL: motionURL, request: motionReq) { motionSent in
+                await self.progress(file.id, primarySize + motionSent)
+            }
+        }
+
         if !snapshot.isLivePhoto && file.size >= Self.multipartLimit {
             let request = UploadSessionInitRequest(
                 filename: snapshot.filename, relPath: snapshot.relPath, mimeType: mime,
@@ -349,14 +467,16 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
                 await self.progress(file.id, bytes)
             }
         }
-        return try await api.uploadMultipart(
-            fileURL: file.url, filename: snapshot.filename, mimeType: mime,
-            motionFileURL: file.photo?.motionFileURL, motionFilename: file.photo?.motionFilename,
-            relPath: snapshot.relPath, options: options, liveContentID: file.photo?.liveContentID
-        ) { [weak self] sent, expected in
-            guard expected > 0 else { return }
-            let bytes = Int64(Double(snapshot.totalBytes) * min(1, Double(sent) / Double(expected)))
-            Task { await self?.progress(file.id, bytes) }
+        return try await APIClientStubRetry.run {
+            try await self.api.uploadMultipart(
+                fileURL: file.url, filename: snapshot.filename, mimeType: mime,
+                motionFileURL: file.photo?.motionFileURL, motionFilename: file.photo?.motionFilename,
+                relPath: snapshot.relPath, options: options, liveContentID: file.photo?.liveContentID
+            ) { [weak self] sent, expected in
+                guard expected > 0 else { return }
+                let bytes = Int64(Double(snapshot.totalBytes) * min(1, Double(sent) / Double(expected)))
+                Task { await self?.progress(file.id, bytes) }
+            }
         }
     }
 
@@ -439,5 +559,41 @@ public actor UploadQueueCoordinator: UploadEngineProtocol, ModelActor {
 private extension UploadTaskState {
     var isActive: Bool { self == .hashing || self == .prechecking || self == .uploading }
     var isFinished: Bool { self == .completed || self == .skippedDuplicate }
+}
+
+private enum APIClientStubRetry {
+    static func run<T>(
+        maxAttempts: Int = 3,
+        isolation: isolated (any Actor)? = #isolation,
+        operation: () async throws -> T
+    ) async throws -> T {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await operation()
+            } catch {
+                try Task.checkCancellation()
+                attempt += 1
+                let retryable: Bool
+                if let apiErr = error as? HalideAPIError {
+                    switch apiErr {
+                    case .transport:
+                        retryable = true
+                    case .serverError(let code, _):
+                        retryable = code == 408 || code == 429 || code >= 500
+                    default:
+                        retryable = false
+                    }
+                } else {
+                    retryable = false
+                }
+                guard attempt < maxAttempts, retryable else {
+                    throw error
+                }
+                try await Task.sleep(for: .milliseconds(400 * attempt * attempt))
+            }
+        }
+    }
 }
 #endif

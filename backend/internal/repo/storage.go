@@ -565,6 +565,26 @@ func (s *Store) LookupStoragePathHash(ctx context.Context, endpointID, relPath s
 	return hash, true, nil
 }
 
+// FailStaleSyncingReplicas transitions replicas stuck in SYNCING beyond olderThan to FAILED
+// so anomalies and cross-replica heal jobs can repair them after process restarts.
+func (s *Store) FailStaleSyncingReplicas(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if olderThan <= 0 {
+		olderThan = 15 * time.Minute
+	}
+	cutoff := time.Now().Add(-olderThan)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE asset_replicas
+		SET status = 'FAILED',
+			error_message = COALESCE(error_message, 'async replication interrupted before completion'),
+			updated_at = NOW()
+		WHERE status = 'SYNCING' AND updated_at < $1
+	`, cutoff)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 func scanScrubJob(row pgx.Row) (*domain.ScrubJob, error) {
 	var j domain.ScrubJob
 	var jobType, status string

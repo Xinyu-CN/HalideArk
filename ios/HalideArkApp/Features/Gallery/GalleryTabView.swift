@@ -239,13 +239,14 @@ private struct AlbumCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
-                if let coverAssetID = album.coverAssetID, !coverAssetID.isEmpty {
+                if (album.coverAssetID?.isEmpty == false) || (album.coverThumbURL?.isEmpty == false) {
                     ThumbHashAsyncImage(
-                        assetID: coverAssetID,
+                        assetID: album.coverAssetID ?? "album_\(album.id)",
                         thumbHashBase64: "",
                         isPublic: true,
                         aspectRatio: 1.5,
-                        dependencies: dependencies
+                        dependencies: dependencies,
+                        directThumbURL: album.coverThumbURL
                     )
                     .frame(width: 196, height: 130)
                     .clipped()

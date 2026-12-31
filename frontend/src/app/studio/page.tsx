@@ -8,6 +8,8 @@ import {
   Folder,
   FolderPlus,
   Images,
+  PanelLeft,
+  PanelRight,
   Search,
   Share2,
   ShieldCheck,
@@ -19,6 +21,7 @@ import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CommandPalette, type CommandEntry } from "@/components/ui/command";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -39,6 +42,13 @@ import {
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
   Sidebar,
   SidebarContent,
   SidebarGroup,
@@ -54,7 +64,7 @@ import { FolderTree, flattenFolders } from "@/components/studio/folder-tree";
 import { SharesDialog, type SharePreset } from "@/components/studio/shares-dialog";
 import { StudioShell } from "@/components/studio/studio-shell";
 import { UploadSheet } from "@/components/studio/upload-sheet";
-import { api, ApiError } from "@/lib/api/client";
+import { api, ApiError, isAbortError } from "@/lib/api/client";
 import type {
   Album,
   Asset,
@@ -80,6 +90,15 @@ const MEDIA_FILTERS: { value: MediaType | "ALL"; label: string }[] = [
 ];
 
 const SOURCE_ALL = "__all__";
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = React.useState(value);
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}
 
 export default function StudioWorkbenchPage() {
   const router = useRouter();
@@ -126,6 +145,18 @@ export default function StudioWorkbenchPage() {
   const [albumsOpen, setAlbumsOpen] = React.useState(false);
   const [sharesOpen, setSharesOpen] = React.useState(false);
   const [sharePreset, setSharePreset] = React.useState<SharePreset | null>(null);
+  const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = React.useState(false);
+  const [confirmBatchDeleteOpen, setConfirmBatchDeleteOpen] = React.useState(false);
+  const [batchDeleting, setBatchDeleting] = React.useState(false);
+
+  const debouncedCamera = useDebouncedValue(cameraModel, 250);
+  const debouncedLens = useDebouncedValue(lensModel, 250);
+  const debouncedFocalMin = useDebouncedValue(focalMin, 250);
+  const debouncedFocalMax = useDebouncedValue(focalMax, 250);
+  const debouncedIsoMin = useDebouncedValue(isoMin, 250);
+  const debouncedIsoMax = useDebouncedValue(isoMax, 250);
+  const debouncedQuery = useDebouncedValue(searchQuery, 250);
 
   // Command search
   const [commandOpen, setCommandOpen] = React.useState(false);
@@ -203,28 +234,31 @@ export default function StudioWorkbenchPage() {
     }
   }, []);
 
-  const loadAssets = React.useCallback(async () => {
+  const loadAssets = React.useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listAssets({
-        folder_id: selectedFolderId ?? undefined,
-        include_subfolders: selectedFolderId ? true : undefined,
-        media_type: mediaType === "ALL" ? undefined : mediaType,
-        upload_source: uploadSource === SOURCE_ALL ? undefined : uploadSource,
-        tags: selectedTags.length > 0 ? selectedTags.join(",") : undefined,
-        camera_model: cameraModel.trim() || undefined,
-        lens_model: lensModel.trim() || undefined,
-        focal_min: focalMin ? Number(focalMin) : undefined,
-        focal_max: focalMax ? Number(focalMax) : undefined,
-        iso_min: isoMin ? Number(isoMin) : undefined,
-        iso_max: isoMax ? Number(isoMax) : undefined,
-        captured_from: dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined,
-        captured_to: dateTo ? new Date(`${dateTo}T23:59:59`).toISOString() : undefined,
-        q: searchQuery.trim() || undefined,
-        page,
-        page_size: PAGE_SIZE,
-      });
+      const res = await api.listAssets(
+        {
+          folder_id: selectedFolderId ?? undefined,
+          include_subfolders: selectedFolderId ? true : undefined,
+          media_type: mediaType === "ALL" ? undefined : mediaType,
+          upload_source: uploadSource === SOURCE_ALL ? undefined : uploadSource,
+          tags: selectedTags.length > 0 ? selectedTags.join(",") : undefined,
+          camera_model: debouncedCamera.trim() || undefined,
+          lens_model: debouncedLens.trim() || undefined,
+          focal_min: debouncedFocalMin ? Number(debouncedFocalMin) : undefined,
+          focal_max: debouncedFocalMax ? Number(debouncedFocalMax) : undefined,
+          iso_min: debouncedIsoMin ? Number(debouncedIsoMin) : undefined,
+          iso_max: debouncedIsoMax ? Number(debouncedIsoMax) : undefined,
+          captured_from: dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : undefined,
+          captured_to: dateTo ? new Date(`${dateTo}T23:59:59.999`).toISOString() : undefined,
+          q: debouncedQuery.trim() || undefined,
+          page,
+          page_size: PAGE_SIZE,
+        },
+        signal,
+      );
       setAssets(res.items);
       setTotal(res.total);
       setActiveAssetId((prev) => {
@@ -232,25 +266,26 @@ export default function StudioWorkbenchPage() {
         return res.items[0]?.id ?? null;
       });
     } catch (err) {
+      if (isAbortError(err)) return;
       if (err instanceof ApiError && err.status === 401) return;
       setError(err instanceof ApiError ? err.message : "资产列表加载失败。");
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [
     selectedFolderId,
     mediaType,
     uploadSource,
     selectedTags,
-    cameraModel,
-    lensModel,
-    focalMin,
-    focalMax,
-    isoMin,
-    isoMax,
+    debouncedCamera,
+    debouncedLens,
+    debouncedFocalMin,
+    debouncedFocalMax,
+    debouncedIsoMin,
+    debouncedIsoMax,
     dateFrom,
     dateTo,
-    searchQuery,
+    debouncedQuery,
     page,
   ]);
 
@@ -259,8 +294,13 @@ export default function StudioWorkbenchPage() {
   }, [loadMeta]);
 
   React.useEffect(() => {
-    void loadAssets();
+    const controller = new AbortController();
+    void loadAssets(controller.signal);
+    return () => controller.abort();
   }, [loadAssets]);
+
+  const assetsRef = React.useRef<Asset[]>([]);
+  assetsRef.current = assets;
 
   // Fetch full asset details (replicas + exif) for inspector.
   React.useEffect(() => {
@@ -268,22 +308,23 @@ export default function StudioWorkbenchPage() {
       setInspectedAsset(null);
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     api
-      .getAsset(activeAssetId)
+      .getAsset(activeAssetId, controller.signal)
       .then((detail) => {
-        if (!cancelled) setInspectedAsset(detail);
+        if (!controller.signal.aborted) setInspectedAsset(detail);
       })
-      .catch(() => {
-        if (!cancelled) {
-          const fallback = assets.find((a) => a.id === activeAssetId) ?? null;
+      .catch((err) => {
+        if (isAbortError(err)) return;
+        if (!controller.signal.aborted) {
+          const fallback = assetsRef.current.find((a) => a.id === activeAssetId) ?? null;
           setInspectedAsset(fallback);
         }
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [activeAssetId, assets]);
+  }, [activeAssetId]);
 
   // Command palette live search
   React.useEffect(() => {
@@ -293,15 +334,25 @@ export default function StudioWorkbenchPage() {
       setCommandAssets([]);
       return;
     }
+    const controller = new AbortController();
     const timer = setTimeout(() => {
       setCommandLoading(true);
       api
-        .listAssets({ q: trimmed, page_size: 12 })
-        .then((res) => setCommandAssets(res.items))
-        .catch(() => setCommandAssets([]))
-        .finally(() => setCommandLoading(false));
+        .listAssets({ q: trimmed, page_size: 12 }, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted) setCommandAssets(res.items);
+        })
+        .catch((err) => {
+          if (!isAbortError(err) && !controller.signal.aborted) setCommandAssets([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setCommandLoading(false);
+        });
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [commandOpen, commandQuery]);
 
   const flatFolders = React.useMemo(() => flattenFolders(folders), [folders]);
@@ -317,6 +368,12 @@ export default function StudioWorkbenchPage() {
   );
   const selectedArray = React.useMemo(() => Array.from(selectedIds), [selectedIds]);
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  React.useEffect(() => {
+    if (!loading && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [loading, page, totalPages]);
 
   const toggleSelect = React.useCallback((id: string) => {
     setActiveAssetId(id);
@@ -479,15 +536,27 @@ export default function StudioWorkbenchPage() {
 
   const handleBatchDelete = async () => {
     if (selectedArray.length === 0) return;
+    setBatchDeleting(true);
     let deleted = 0;
-    for (const id of selectedArray) {
-      try {
-        await api.deleteAsset(id);
-        deleted += 1;
-      } catch {
-        // continue deleting remaining selected items
-      }
-    }
+    const targets = [...selectedArray];
+    const concurrency = Math.min(4, targets.length);
+    let cursor = 0;
+    await Promise.all(
+      Array.from({ length: concurrency }, async () => {
+        while (cursor < targets.length) {
+          const idx = cursor++;
+          const id = targets[idx];
+          try {
+            await api.deleteAsset(id);
+            deleted += 1;
+          } catch {
+            // continue deleting remaining selected items
+          }
+        }
+      }),
+    );
+    setBatchDeleting(false);
+    setConfirmBatchDeleteOpen(false);
     setSelectedIds(new Set());
     setNotice(`已删除 ${deleted} 项资产记录。`);
     void loadMeta();
@@ -564,11 +633,245 @@ export default function StudioWorkbenchPage() {
     return entries;
   }, [commandAssets, commandQuery, flatFolders, router]);
 
+  const sidebarBody = (
+    <SidebarContent>
+      <SidebarGroup>
+        <div className="flex items-center justify-between">
+          <SidebarGroupLabel>目录树</SidebarGroupLabel>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-6"
+            title="新建根目录"
+            aria-label="新建根目录"
+            onClick={() => {
+              setCreateFolderPrefix("");
+              setNewFolderName("");
+              setCreateFolderOpen(true);
+            }}
+          >
+            <FolderPlus className="size-3.5" />
+          </Button>
+        </div>
+        <FolderTree
+          nodes={folders}
+          selectedFolderId={selectedFolderId}
+          onSelect={(id) => {
+            setSelectedFolderId(id);
+            setPage(1);
+            setMobileNavOpen(false);
+          }}
+          actions={{
+            onCreateChild: (node) => {
+              setCreateFolderPrefix(node.display_path.replace(/^\/+|\/+$/g, ""));
+              setNewFolderName("");
+              setCreateFolderOpen(true);
+            },
+            onBatchTag: (node) => {
+              setBatchAddTags("");
+              setBatchRemoveTags("");
+              setBatchTagDialog({ mode: "folder", folder: node });
+            },
+            onShareFolder: (node) => {
+              setSharePreset({
+                sourceType: "FOLDER",
+                folderId: node.id,
+                title: node.name,
+              });
+              setSharesOpen(true);
+            },
+            onRename: (node) => {
+              setRenameTarget(node);
+              setRenameValue(node.name);
+            },
+            onDelete: (node) => setDeleteFolderTarget(node),
+            onSyncPhysical: (node) => void handleSyncFolderPhysical(node),
+          }}
+        />
+      </SidebarGroup>
+
+      <Separator />
+
+      <SidebarGroup className="gap-2">
+        <SidebarGroupLabel>媒体类型</SidebarGroupLabel>
+        <div className="grid grid-cols-2 gap-1">
+          {MEDIA_FILTERS.map((filter) => (
+            <Button
+              key={filter.value}
+              variant={mediaType === filter.value ? "secondary" : "ghost"}
+              size="sm"
+              className={cn(
+                "h-7 justify-start px-2 text-xs",
+                mediaType === filter.value && "bg-accent text-foreground",
+              )}
+              onClick={() => {
+                setMediaType(filter.value);
+                setPage(1);
+              }}
+            >
+              {filter.label}
+            </Button>
+          ))}
+        </div>
+      </SidebarGroup>
+
+      <Separator />
+
+      <SidebarGroup className="gap-2.5">
+        <SidebarGroupLabel>上传来源与 EXIF 筛选</SidebarGroupLabel>
+        <Select
+          value={uploadSource}
+          onValueChange={(value) => {
+            setUploadSource(value);
+            setPage(1);
+          }}
+        >
+          <SelectTrigger className="h-8 text-xs">
+            <SelectValue placeholder="全部来源" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={SOURCE_ALL}>全部来源</SelectItem>
+            {uploadSources.map((src) => (
+              <SelectItem key={src} value={src}>
+                {src}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Input
+          value={cameraModel}
+          onChange={(e) => {
+            setCameraModel(e.target.value);
+            setPage(1);
+          }}
+          placeholder="相机型号"
+          className="h-8 text-xs"
+        />
+        <Input
+          value={lensModel}
+          onChange={(e) => {
+            setLensModel(e.target.value);
+            setPage(1);
+          }}
+          placeholder="镜头型号"
+          className="h-8 text-xs"
+        />
+        <div className="grid grid-cols-2 gap-1.5">
+          <Input
+            type="number"
+            value={focalMin}
+            onChange={(e) => {
+              setFocalMin(e.target.value);
+              setPage(1);
+            }}
+            placeholder="焦距 ≥"
+            className="h-8 text-xs tabular-nums"
+          />
+          <Input
+            type="number"
+            value={focalMax}
+            onChange={(e) => {
+              setFocalMax(e.target.value);
+              setPage(1);
+            }}
+            placeholder="焦距 ≤"
+            className="h-8 text-xs tabular-nums"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <Input
+            type="number"
+            value={isoMin}
+            onChange={(e) => {
+              setIsoMin(e.target.value);
+              setPage(1);
+            }}
+            placeholder="ISO ≥"
+            className="h-8 text-xs tabular-nums"
+          />
+          <Input
+            type="number"
+            value={isoMax}
+            onChange={(e) => {
+              setIsoMax(e.target.value);
+              setPage(1);
+            }}
+            placeholder="ISO ≤"
+            className="h-8 text-xs tabular-nums"
+          />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setPage(1);
+            }}
+            aria-label="起始拍摄日期"
+            className="h-8 text-xs tabular-nums"
+          />
+          <Input
+            type="date"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setPage(1);
+            }}
+            aria-label="结束拍摄日期"
+            className="h-8 text-xs tabular-nums"
+          />
+        </div>
+      </SidebarGroup>
+
+      <Separator />
+
+      <SidebarGroup className="gap-2">
+        <SidebarGroupLabel>标签交集筛选</SidebarGroupLabel>
+        <div className="flex flex-wrap gap-1.5">
+          {tags.length === 0 ? (
+            <span className="text-xs text-muted-foreground">暂无标签</span>
+          ) : (
+            tags.map((tag) => {
+              const active = selectedTags.includes(tag.name);
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  onClick={() => toggleTagFilter(tag.name)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                    active
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
+                  )}
+                >
+                  <span>{tag.name}</span>
+                  <span className="tabular-nums opacity-75">{tag.asset_count}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </SidebarGroup>
+    </SidebarContent>
+  );
+
   return (
     <StudioShell
       fullHeight
       actions={
         <>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="size-8 md:hidden"
+            aria-label="搜索资产与命令"
+            onClick={() => setCommandOpen(true)}
+          >
+            <Search className="size-4" />
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -617,234 +920,22 @@ export default function StudioWorkbenchPage() {
     >
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left Sidebar */}
-        <Sidebar className="hidden w-64 lg:flex">
-          <SidebarContent>
-            <SidebarGroup>
-              <div className="flex items-center justify-between">
-                <SidebarGroupLabel>目录树</SidebarGroupLabel>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-6"
-                  title="新建根目录"
-                  aria-label="新建根目录"
-                  onClick={() => {
-                    setCreateFolderPrefix("");
-                    setNewFolderName("");
-                    setCreateFolderOpen(true);
-                  }}
-                >
-                  <FolderPlus className="size-3.5" />
-                </Button>
-              </div>
-              <FolderTree
-                nodes={folders}
-                selectedFolderId={selectedFolderId}
-                onSelect={(id) => {
-                  setSelectedFolderId(id);
-                  setPage(1);
-                }}
-                actions={{
-                  onCreateChild: (node) => {
-                    setCreateFolderPrefix(node.display_path.replace(/^\/+|\/+$/g, ""));
-                    setNewFolderName("");
-                    setCreateFolderOpen(true);
-                  },
-                  onBatchTag: (node) => {
-                    setBatchAddTags("");
-                    setBatchRemoveTags("");
-                    setBatchTagDialog({ mode: "folder", folder: node });
-                  },
-                  onShareFolder: (node) => {
-                    setSharePreset({
-                      sourceType: "FOLDER",
-                      folderId: node.id,
-                      title: node.name,
-                    });
-                    setSharesOpen(true);
-                  },
-                  onRename: (node) => {
-                    setRenameTarget(node);
-                    setRenameValue(node.name);
-                  },
-                  onDelete: (node) => setDeleteFolderTarget(node),
-                  onSyncPhysical: (node) => void handleSyncFolderPhysical(node),
-                }}
-              />
-            </SidebarGroup>
-
-            <Separator />
-
-            <SidebarGroup className="gap-2">
-              <SidebarGroupLabel>媒体类型</SidebarGroupLabel>
-              <div className="grid grid-cols-2 gap-1">
-                {MEDIA_FILTERS.map((filter) => (
-                  <Button
-                    key={filter.value}
-                    variant={mediaType === filter.value ? "secondary" : "ghost"}
-                    size="sm"
-                    className={cn(
-                      "h-7 justify-start px-2 text-xs",
-                      mediaType === filter.value && "bg-accent text-foreground",
-                    )}
-                    onClick={() => {
-                      setMediaType(filter.value);
-                      setPage(1);
-                    }}
-                  >
-                    {filter.label}
-                  </Button>
-                ))}
-              </div>
-            </SidebarGroup>
-
-            <Separator />
-
-            <SidebarGroup className="gap-2.5">
-              <SidebarGroupLabel>上传来源与 EXIF 筛选</SidebarGroupLabel>
-              <Select
-                value={uploadSource}
-                onValueChange={(value) => {
-                  setUploadSource(value);
-                  setPage(1);
-                }}
-              >
-                <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="全部来源" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={SOURCE_ALL}>全部来源</SelectItem>
-                  {uploadSources.map((src) => (
-                    <SelectItem key={src} value={src}>
-                      {src}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <Input
-                value={cameraModel}
-                onChange={(e) => {
-                  setCameraModel(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="相机型号"
-                className="h-8 text-xs"
-              />
-              <Input
-                value={lensModel}
-                onChange={(e) => {
-                  setLensModel(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="镜头型号"
-                className="h-8 text-xs"
-              />
-              <div className="grid grid-cols-2 gap-1.5">
-                <Input
-                  type="number"
-                  value={focalMin}
-                  onChange={(e) => {
-                    setFocalMin(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="焦距 ≥"
-                  className="h-8 text-xs tabular-nums"
-                />
-                <Input
-                  type="number"
-                  value={focalMax}
-                  onChange={(e) => {
-                    setFocalMax(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="焦距 ≤"
-                  className="h-8 text-xs tabular-nums"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <Input
-                  type="number"
-                  value={isoMin}
-                  onChange={(e) => {
-                    setIsoMin(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="ISO ≥"
-                  className="h-8 text-xs tabular-nums"
-                />
-                <Input
-                  type="number"
-                  value={isoMax}
-                  onChange={(e) => {
-                    setIsoMax(e.target.value);
-                    setPage(1);
-                  }}
-                  placeholder="ISO ≤"
-                  className="h-8 text-xs tabular-nums"
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Input
-                  type="date"
-                  value={dateFrom}
-                  onChange={(e) => {
-                    setDateFrom(e.target.value);
-                    setPage(1);
-                  }}
-                  aria-label="起始拍摄日期"
-                  className="h-8 text-xs tabular-nums"
-                />
-                <Input
-                  type="date"
-                  value={dateTo}
-                  onChange={(e) => {
-                    setDateTo(e.target.value);
-                    setPage(1);
-                  }}
-                  aria-label="结束拍摄日期"
-                  className="h-8 text-xs tabular-nums"
-                />
-              </div>
-            </SidebarGroup>
-
-            <Separator />
-
-            <SidebarGroup className="gap-2">
-              <SidebarGroupLabel>标签交集筛选</SidebarGroupLabel>
-              <div className="flex flex-wrap gap-1.5">
-                {tags.length === 0 ? (
-                  <span className="text-xs text-muted-foreground">暂无标签</span>
-                ) : (
-                  tags.map((tag) => {
-                    const active = selectedTags.includes(tag.name);
-                    return (
-                      <button
-                        key={tag.id}
-                        type="button"
-                        onClick={() => toggleTagFilter(tag.name)}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
-                          active
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "border-border text-muted-foreground hover:bg-accent hover:text-foreground",
-                        )}
-                      >
-                        <span>{tag.name}</span>
-                        <span className="tabular-nums opacity-75">{tag.asset_count}</span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </SidebarGroup>
-          </SidebarContent>
-        </Sidebar>
+        <Sidebar className="hidden w-64 lg:flex">{sidebarBody}</Sidebar>
 
         {/* Center Workspace */}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs lg:hidden"
+                aria-label="打开目录与筛选抽屉"
+                onClick={() => setMobileNavOpen(true)}
+              >
+                <PanelLeft className="size-3.5" />
+                目录与筛选
+              </Button>
               <span className="font-medium text-foreground">
                 {activeFolder ? activeFolder.display_path : "全部资产"}
               </span>
@@ -884,6 +975,16 @@ export default function StudioWorkbenchPage() {
                   {selectedIds.size === assets.length ? "取消全选" : "全选当前页"}
                 </Button>
               )}
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs xl:hidden"
+                aria-label="打开资产检查器"
+                onClick={() => setMobileInspectorOpen(true)}
+              >
+                <PanelRight className="size-3.5" />
+                属性
+              </Button>
             </div>
           </div>
 
@@ -949,7 +1050,7 @@ export default function StudioWorkbenchPage() {
                 variant="outline"
                 size="sm"
                 className="h-7 text-xs"
-                onClick={() => void handleBatchDelete()}
+                onClick={() => setConfirmBatchDeleteOpen(true)}
               >
                 <Trash2 className="size-3.5" />
                 删除
@@ -1217,6 +1318,75 @@ export default function StudioWorkbenchPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={confirmBatchDeleteOpen}
+        onOpenChange={setConfirmBatchDeleteOpen}
+        title="批量删除资产"
+        description={`确认删除当前选中的 ${selectedArray.length} 项资产记录？`}
+        loading={batchDeleting}
+        onConfirm={handleBatchDelete}
+      />
+
+      {/* Responsive Mobile/Tablet Folder & Filter Drawer */}
+      <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+        <SheetContent side="left" className="flex h-full w-72 flex-col gap-0 p-0">
+          <SheetHeader className="border-b px-4 py-3">
+            <SheetTitle className="text-sm">目录与筛选</SheetTitle>
+            <SheetDescription className="text-xs">
+              按逻辑目录、媒体类型、上传来源或 EXIF 参数筛选。
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-sidebar">
+            {sidebarBody}
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* Responsive Mobile/Tablet Asset Inspector Drawer */}
+      <Sheet open={mobileInspectorOpen} onOpenChange={setMobileInspectorOpen}>
+        <SheetContent side="right" className="flex h-full w-80 flex-col gap-0 p-0 sm:max-w-sm">
+          <SheetHeader className="border-b px-4 py-3">
+            <SheetTitle className="text-sm">资产检查器</SheetTitle>
+            <SheetDescription className="text-xs">
+              查看 EXIF 技术参数、标签与多存储副本健康状态。
+            </SheetDescription>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <AssetInspector
+              embedded
+              asset={inspectedAsset}
+              useOriginal={useOriginal}
+              onUpdated={(updated) => {
+                setInspectedAsset(updated);
+                setAssets((prev) =>
+                  prev.map((a) => (a.id === updated.id ? { ...a, ...updated } : a)),
+                );
+                void loadMeta();
+              }}
+              onDeleted={(assetId) => {
+                setAssets((prev) => prev.filter((a) => a.id !== assetId));
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  next.delete(assetId);
+                  return next;
+                });
+                setActiveAssetId(null);
+                setTotal((t) => Math.max(0, t - 1));
+                setMobileInspectorOpen(false);
+                void loadMeta();
+              }}
+              onOpenLightbox={() => {
+                const idx = assets.findIndex((a) => a.id === activeAssetId);
+                if (idx >= 0) {
+                  setMobileInspectorOpen(false);
+                  setOpenIndex(idx);
+                }
+              }}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
     </StudioShell>
   );
 }

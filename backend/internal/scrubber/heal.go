@@ -90,7 +90,10 @@ func (s *Scrubber) stage(ctx context.Context, c domain.HealCandidate, t domain.H
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.CreateTemp("", "lumina-heal-*")
+	if s.tempDir != "" {
+		_ = os.MkdirAll(s.tempDir, 0o700)
+	}
+	f, err := os.CreateTemp(s.tempDir, "lumina-heal-*")
 	if err != nil {
 		return nil, err
 	}

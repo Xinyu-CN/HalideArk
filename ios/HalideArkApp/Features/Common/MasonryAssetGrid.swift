@@ -9,6 +9,7 @@ public struct MasonryGridItem: Identifiable, Hashable, Sendable {
     public let aspectRatio: Double
     public let durationMS: Int?
     public let thumbHash: String
+    public let thumbURL: String?
     public let isPublic: Bool
     public let worstReplicaStatus: ReplicaStatus?
 
@@ -21,6 +22,7 @@ public struct MasonryGridItem: Identifiable, Hashable, Sendable {
         self.aspectRatio = asset.aspectRatio
         self.durationMS = asset.durationMS
         self.thumbHash = asset.thumbHash
+        self.thumbURL = nil
         self.isPublic = false
         self.worstReplicaStatus = asset.worstReplicaStatus
     }
@@ -34,6 +36,7 @@ public struct MasonryGridItem: Identifiable, Hashable, Sendable {
         self.aspectRatio = publicAsset.aspectRatio
         self.durationMS = publicAsset.durationMS
         self.thumbHash = publicAsset.thumbHash
+        self.thumbURL = publicAsset.thumbURL
         self.isPublic = true
         self.worstReplicaStatus = nil
     }
@@ -129,7 +132,8 @@ public struct MasonryAssetGrid: View {
                     thumbHashBase64: item.thumbHash,
                     isPublic: item.isPublic,
                     aspectRatio: item.aspectRatio,
-                    dependencies: dependencies
+                    dependencies: dependencies,
+                    directThumbURL: item.thumbURL
                 )
 
                 // Top-left LIVE badge

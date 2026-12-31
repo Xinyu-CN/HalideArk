@@ -135,7 +135,7 @@ func (c *ControlClient) IngestCommit(ctx context.Context, m service.AgentIngestM
 		}
 	}
 	if len(posterPNG) > 0 {
-		fw, err := mw.CreateFormFile("poster_file", "poster.png")
+		fw, err := mw.CreateFormFile("poster_file", "poster.webp")
 		if err != nil {
 			return nil, err
 		}
@@ -214,7 +214,7 @@ func (c *ControlClient) CompleteTask(ctx context.Context, taskID string, meta se
 		}
 	}
 	if len(posterPNG) > 0 {
-		fw, err := mw.CreateFormFile("poster_file", "poster.png")
+		fw, err := mw.CreateFormFile("poster_file", "poster.webp")
 		if err != nil {
 			return err
 		}

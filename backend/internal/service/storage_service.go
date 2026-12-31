@@ -240,7 +240,9 @@ func (s *StorageService) TestEndpoint(ctx context.Context, id string) (*StorageT
 		_ = s.store.UpdateEndpointStatus(ctx, ep.ID, domain.EndpointStatusOffline, &msg, now)
 		return &StorageTestResult{OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: msg}, nil
 	}
-	if err := drv.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := drv.Ping(pingCtx); err != nil {
 		msg := err.Error()
 		_ = s.store.UpdateEndpointStatus(ctx, ep.ID, domain.EndpointStatusOffline, &msg, now)
 		return &StorageTestResult{OK: false, LatencyMS: time.Since(start).Milliseconds(), Message: msg}, nil
@@ -496,8 +498,27 @@ func (s *StorageService) runHealJob(ctx context.Context, job domain.ScrubJob, in
 	_ = s.store.UpdateScrubJob(ctx, job)
 }
 
-// StartLightScrubScheduler triggers periodic LIGHT_METADATA scrub passes until ctx is canceled.
+type staleSyncingReplicaStore interface {
+	FailStaleSyncingReplicas(ctx context.Context, olderThan time.Duration) (int64, error)
+}
+
+// RecoverStaleSyncingReplicas marks replicas left in SYNCING past maxAge (e.g. after a crash)
+// as FAILED so they appear in anomalies and can be repaired by Heal.
+func (s *StorageService) RecoverStaleSyncingReplicas(ctx context.Context, maxAge time.Duration) {
+	recStore, ok := s.store.(staleSyncingReplicaStore)
+	if !ok {
+		return
+	}
+	if count, err := recStore.FailStaleSyncingReplicas(ctx, maxAge); err != nil {
+		slog.Warn("failed to recover stale syncing replicas", "err", err)
+	} else if count > 0 {
+		slog.Info("marked stale syncing replicas as failed for healing", "count", count)
+	}
+}
+
+// StartLightScrubScheduler recovers stale SYNCING replicas on startup and triggers periodic LIGHT_METADATA scrub passes until ctx is canceled.
 func (s *StorageService) StartLightScrubScheduler(ctx context.Context, interval time.Duration) {
+	go s.RecoverStaleSyncingReplicas(ctx, 15*time.Minute)
 	if interval <= 0 {
 		return
 	}
@@ -509,6 +530,7 @@ func (s *StorageService) StartLightScrubScheduler(ctx context.Context, interval 
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				s.RecoverStaleSyncingReplicas(ctx, 15*time.Minute)
 				if _, err := s.TriggerScrub(ctx, ScrubTriggerInput{
 					JobType:    domain.ScrubJobLightMetadata,
 					SampleRate: 1.0,

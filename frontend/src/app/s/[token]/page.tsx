@@ -22,7 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { LogoMark, TopNav } from "@/components/media/top-nav";
 import { PhotoWall } from "@/components/media/photo-wall";
 import { DarkroomLightbox } from "@/components/media/darkroom-lightbox";
-import { api, ApiError } from "@/lib/api/client";
+import { api, ApiError, isAbortError } from "@/lib/api/client";
 import type { MediaType, PublicAsset, PublicShareInfo, ShareSubfolder } from "@/lib/api/types";
 import { formatDateTime } from "@/lib/format";
 import { publicAssetToLightboxItem, publicAssetToWallItem } from "@/lib/media-items";
@@ -69,15 +69,16 @@ export default function ShareAccessPage() {
 
   const [openIndex, setOpenIndex] = React.useState<number | null>(null);
 
-  const loadInfo = React.useCallback(async () => {
+  const loadInfo = React.useCallback(async (signal?: AbortSignal) => {
     if (!token) return;
     setLoadingInfo(true);
     setFatalError(null);
     try {
-      const data = await api.getPublicShareInfo(token);
+      const data = await api.getPublicShareInfo(token, signal);
       setInfo(data);
       if (data.subfolders) setSubfolders(data.subfolders);
     } catch (err) {
+      if (isAbortError(err)) return;
       if (err instanceof ApiError) {
         if (err.status === 404) setFatalError("分享链接不存在或已失效。");
         else if (err.status === 410 || err.status === 403) setFatalError(err.message || "分享链接已撤销或过期。");
@@ -86,43 +87,61 @@ export default function ShareAccessPage() {
         setFatalError("分享信息加载失败。");
       }
     } finally {
-      setLoadingInfo(false);
+      if (!signal?.aborted) setLoadingInfo(false);
     }
   }, [token]);
 
   const loadAssets = React.useCallback(
-    async (targetFolder: string, type: MediaType | "ALL", targetPage: number) => {
+    async (
+      targetFolder: string,
+      type: MediaType | "ALL",
+      targetPage: number,
+      signal?: AbortSignal,
+    ) => {
       if (!token) return;
       setLoadingAssets(true);
       setAssetError(null);
       try {
-        const res = await api.listPublicShareAssets(token, {
-          subfolder: targetFolder || undefined,
-          media_type: type === "ALL" ? undefined : type,
-          page: targetPage,
-          page_size: PAGE_SIZE,
-        });
+        const res = await api.listPublicShareAssets(
+          token,
+          {
+            subfolder: targetFolder || undefined,
+            media_type: type === "ALL" ? undefined : type,
+            page: targetPage,
+            page_size: PAGE_SIZE,
+          },
+          signal,
+        );
         setAssets(res.items);
         setTotal(res.total);
         setSubfolders(res.subfolders ?? []);
       } catch (err) {
+        if (isAbortError(err)) return;
+        if (err instanceof ApiError && err.status === 403 && err.code === "password_required") {
+          setInfo((prev) => (prev ? { ...prev, requires_password: true, unlocked: false } : prev));
+          return;
+        }
         setAssetError(err instanceof ApiError ? err.message : "分享内容加载失败。");
       } finally {
-        setLoadingAssets(false);
+        if (!signal?.aborted) setLoadingAssets(false);
       }
     },
     [token],
   );
 
   React.useEffect(() => {
-    void loadInfo();
+    const controller = new AbortController();
+    void loadInfo(controller.signal);
+    return () => controller.abort();
   }, [loadInfo]);
 
   const unlocked = !!info && (!info.requires_password || info.unlocked);
 
   React.useEffect(() => {
     if (!unlocked) return;
-    void loadAssets(subfolder, mediaType, page);
+    const controller = new AbortController();
+    void loadAssets(subfolder, mediaType, page, controller.signal);
+    return () => controller.abort();
   }, [unlocked, subfolder, mediaType, page, loadAssets]);
 
   const handleUnlock = async (event: React.FormEvent) => {
@@ -138,7 +157,6 @@ export default function ShareAccessPage() {
       if (res.unlocked) {
         setPassword("");
         setInfo((prev) => (prev ? { ...prev, unlocked: true } : prev));
-        void loadInfo();
       } else {
         setUnlockError("密码校验未通过。");
       }

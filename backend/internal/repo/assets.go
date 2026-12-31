@@ -388,6 +388,19 @@ func (s *Store) UpdateAssetDerivatives(ctx context.Context, assetID, thumbHash s
 	return mapPGError(err)
 }
 
+// UpdateAssetVideoMetadata persists offloaded ffprobe video metadata without overwriting non-empty existing fields.
+func (s *Store) UpdateAssetVideoMetadata(ctx context.Context, assetID string, durationMS *int, videoCodec *string, fps *float64) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE assets
+		SET duration_ms = COALESCE($2, duration_ms),
+			video_codec = COALESCE($3, video_codec),
+			fps = COALESCE($4, fps),
+			updated_at = NOW()
+		WHERE id = $1::uuid
+	`, assetID, durationMS, videoCodec, fps)
+	return mapPGError(err)
+}
+
 // UpdateAssetEdgeURLs sets public_edge_url and public_edge_thumb_url for an asset.
 func (s *Store) UpdateAssetEdgeURLs(ctx context.Context, assetID string, edgeURL, edgeThumbURL *string) error {
 	_, err := s.pool.Exec(ctx, `

@@ -269,8 +269,9 @@ func (s *Store) ClaimNextDerivativeTask(ctx context.Context, agentName string) (
 	err := s.pool.QueryRow(ctx, `
 		WITH next_task AS (
 			SELECT id FROM derivative_tasks
-			WHERE status = 'PENDING'
-			   OR (status = 'CLAIMED' AND claimed_at < NOW() - INTERVAL '10 minutes')
+			WHERE attempts < 5
+			  AND (status = 'PENDING'
+			    OR (status = 'CLAIMED' AND claimed_at < NOW() - INTERVAL '10 minutes'))
 			ORDER BY created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
@@ -296,6 +297,22 @@ func (s *Store) ClaimNextDerivativeTask(ctx context.Context, agentName string) (
 	return &t, nil
 }
 
+// GetDerivativeTask fetches one derivative compute task by ID.
+func (s *Store) GetDerivativeTask(ctx context.Context, taskID string) (*domain.DerivativeTask, error) {
+	var t domain.DerivativeTask
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, asset_id::text, status, claimed_by, claimed_at,
+			attempts, error_message, created_at, updated_at
+		FROM derivative_tasks
+		WHERE id = $1::uuid
+	`, taskID).Scan(&t.ID, &t.AssetID, &t.Status, &t.ClaimedBy, &t.ClaimedAt,
+		&t.Attempts, &t.ErrorMessage, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	return &t, nil
+}
+
 // CompleteDerivativeTask marks a claimed task COMPLETED or FAILED.
 func (s *Store) CompleteDerivativeTask(ctx context.Context, taskID string, errMsg string) (*domain.DerivativeTask, error) {
 	status := "COMPLETED"
@@ -311,7 +328,7 @@ func (s *Store) CompleteDerivativeTask(ctx context.Context, taskID string, errMs
 			status = $2,
 			error_message = $3,
 			updated_at = NOW()
-		WHERE id = $1::uuid
+		WHERE id = $1::uuid AND status IN ('CLAIMED', 'PENDING')
 		RETURNING id::text, asset_id::text, status, claimed_by, claimed_at,
 			attempts, error_message, created_at, updated_at
 	`, taskID, status, errPtr).Scan(&t.ID, &t.AssetID, &t.Status, &t.ClaimedBy, &t.ClaimedAt,

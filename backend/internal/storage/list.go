@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -10,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -50,29 +50,42 @@ func cleanListPrefix(prefix string) (string, error) {
 	return relative(prefix)
 }
 
-// ListObjects recursively enumerates regular files beneath root (or optional prefix).
+// ListObjects recursively enumerates regular files beneath root (or optional prefix) confined via os.Root.
 func (d *LocalDriver) ListObjects(ctx context.Context, prefix string) ([]domain.StorageObjectEntry, error) {
 	clean, err := cleanListPrefix(prefix)
 	if err != nil {
 		return nil, err
 	}
-	walkRoot := d.root
-	if clean != "" {
-		walkRoot = filepath.Join(d.root, filepath.FromSlash(clean))
-	}
-	info, err := os.Stat(walkRoot)
-	if os.IsNotExist(err) {
+	root, err := os.OpenRoot(d.root)
+	if errors.Is(err, os.ErrNotExist) {
 		return []domain.StorageObjectEntry{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open storage root: %w", err)
 	}
-	if !info.IsDir() {
-		return []domain.StorageObjectEntry{}, nil
+	defer root.Close()
+
+	walkStart := "."
+	if clean != "" {
+		walkStart = clean
+		info, serr := root.Stat(walkStart)
+		if errors.Is(serr, os.ErrNotExist) {
+			return []domain.StorageObjectEntry{}, nil
+		}
+		if serr != nil {
+			return nil, serr
+		}
+		if !info.IsDir() {
+			return []domain.StorageObjectEntry{}, nil
+		}
 	}
+	rootFS := root.FS()
 	var out []domain.StorageObjectEntry
-	err = filepath.WalkDir(walkRoot, func(fullPath string, entry fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(rootFS, walkStart, func(relPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if errors.Is(walkErr, fs.ErrNotExist) {
+				return nil
+			}
 			return walkErr
 		}
 		if err := ctx.Err(); err != nil {
@@ -87,16 +100,12 @@ func (d *LocalDriver) ListObjects(ctx context.Context, prefix string) ([]domain.
 		if shouldIgnoreListedName(entry.Name()) {
 			return nil
 		}
-		rel, err := filepath.Rel(d.root, fullPath)
-		if err != nil {
-			return err
-		}
 		fi, err := entry.Info()
 		if err != nil {
 			return err
 		}
 		out = append(out, domain.StorageObjectEntry{
-			RelPath: filepath.ToSlash(rel),
+			RelPath: relPath,
 			Size:    fi.Size(),
 			ModTime: fi.ModTime(),
 		})

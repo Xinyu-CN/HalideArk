@@ -3,11 +3,16 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
+	"time"
 )
 
 // A 401 or an unsupported endpoint can arrive after any number of bytes.
@@ -51,7 +56,11 @@ func (u *upload) reader() (io.Reader, error) {
 			return s, nil
 		}
 	}
-	f, err := os.CreateTemp("", "lumina-upload-*")
+	tmpDir := currentTempDir()
+	if tmpDir != "" {
+		_ = os.MkdirAll(tmpDir, 0o700)
+	}
+	f, err := os.CreateTemp(tmpDir, "lumina-upload-*")
 	if err != nil {
 		return nil, err
 	}
@@ -97,8 +106,127 @@ func (u *upload) request(ctx context.Context, target string) (*http.Request, *up
 	return req, body, nil
 }
 
-func doRequest(req *http.Request, body *uploadBody) (*http.Response, error) {
-	resp, err := http.DefaultClient.Do(req)
+var errBlockedStorageAddress = errors.New("blocked unsafe storage target address")
+
+var alibabaMetadataIP = netip.MustParseAddr("100.100.100.200")
+
+func isMetadataOrLinkLocalAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return !ip.IsValid() ||
+		ip.IsUnspecified() ||
+		ip.IsMulticast() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip == alibabaMetadataIP
+}
+
+func isPrivateOrLoopbackAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+func hostIsLocalOrPrivate(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") {
+		return true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return isPrivateOrLoopbackAddr(ip)
+	}
+	return false
+}
+
+func validateTargetURLSafety(targetURL string, allowPrivate bool) error {
+	u, err := url.Parse(targetURL)
+	if err != nil {
+		return err
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "metadata.google.internal" || host == "metadata" {
+		return errBlockedStorageAddress
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if isMetadataOrLinkLocalAddr(ip) {
+			return errBlockedStorageAddress
+		}
+		if !allowPrivate && isPrivateOrLoopbackAddr(ip) {
+			return errBlockedStorageAddress
+		}
+	}
+	return nil
+}
+
+func newAListHTTPClient(allowPrivate bool) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("no IP addresses resolved for %s", host)
+			}
+			for _, ip := range ips {
+				if isMetadataOrLinkLocalAddr(ip) {
+					return nil, errBlockedStorageAddress
+				}
+				if !allowPrivate && isPrivateOrLoopbackAddr(ip) {
+					return nil, errBlockedStorageAddress
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].Unmap().String(), port))
+		},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: 2 * time.Second,
+	}
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			if err := validateTargetURLSafety(req.URL.String(), allowPrivate); err != nil {
+				return err
+			}
+			if len(via) > 0 {
+				prev := via[len(via)-1].URL
+				if !strings.EqualFold(prev.Scheme, req.URL.Scheme) || !strings.EqualFold(prev.Host, req.URL.Host) {
+					req.Header.Del("Authorization")
+				}
+			}
+			return nil
+		},
+	}
+}
+
+var (
+	alistPublicClient  = newAListHTTPClient(false)
+	alistPrivateClient = newAListHTTPClient(true)
+)
+
+func doRequestWithClient(client *http.Client, req *http.Request, body *uploadBody) (*http.Response, error) {
+	if client == nil {
+		client = alistPrivateClient
+	}
+	resp, err := client.Do(req)
 	if body != nil {
 		<-body.done
 	}
@@ -108,4 +236,8 @@ func doRequest(req *http.Request, body *uploadBody) (*http.Response, error) {
 		err = urlErr.Err
 	}
 	return resp, err
+}
+
+func doRequest(req *http.Request, body *uploadBody) (*http.Response, error) {
+	return doRequestWithClient(alistPrivateClient, req, body)
 }

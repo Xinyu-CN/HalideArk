@@ -8,6 +8,32 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
+private struct PickedTemporaryMediaFile: Transferable, Sendable {
+    let fileURL: URL
+    let filename: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .item) { received in
+            let dir = FileManager.default.temporaryDirectory
+                .appending(path: PhotoKitExtractor.tempSubdirectoryName, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let originalName = received.file.lastPathComponent
+            let ext = (originalName as NSString).pathExtension
+            let dest = dir
+                .appending(path: "picker-\(UUID().uuidString)")
+                .appendingPathExtension(ext.isEmpty ? "bin" : ext)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return PickedTemporaryMediaFile(
+                fileURL: dest,
+                filename: originalName.isEmpty ? dest.lastPathComponent : originalName
+            )
+        }
+    }
+}
+
 public struct SystemAlbumSnapshot: Identifiable, Hashable, Sendable {
     public let id: String
     public let title: String
@@ -224,16 +250,26 @@ final class UploadTabViewModel {
             await dependencies.uploadEngine.enqueuePhotoIdentifiers(identifiers, options: options)
         }
 
-        // The engine needs the unmodified temporary file until its queued transfer finishes.
+        // Stream fallback picker items on disk and delete the temporary copy immediately after staging.
         for item in fallbackItems {
             guard !Task.isCancelled else { return }
             do {
+                if let pickedFile = try await item.loadTransferable(type: PickedTemporaryMediaFile.self) {
+                    defer { try? FileManager.default.removeItem(at: pickedFile.fileURL) }
+                    await dependencies.uploadEngine.enqueueLocalFile(
+                        url: pickedFile.fileURL,
+                        filename: pickedFile.filename,
+                        options: options
+                    )
+                    continue
+                }
                 guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
                     statusError = "无法读取所选媒体的原始文件。"
                     continue
                 }
                 let ext = item.supportedContentTypes.compactMap(\.preferredFilenameExtension).first ?? "bin"
                 let url = try await Self.writeTemporaryFile(data, extension: ext)
+                defer { try? FileManager.default.removeItem(at: url) }
                 await dependencies.uploadEngine.enqueueLocalFile(url: url, filename: url.lastPathComponent, options: options)
             } catch {
                 statusError = "读取所选媒体失败。\(error.localizedDescription)"
@@ -243,7 +279,10 @@ final class UploadTabViewModel {
 
     private nonisolated static func writeTemporaryFile(_ data: Data, extension ext: String) async throws -> URL {
         try Task.checkCancellation()
-        let url = FileManager.default.temporaryDirectory
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: PhotoKitExtractor.tempSubdirectoryName, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir
             .appending(component: "HALIDE_\(UUID().uuidString)")
             .appendingPathExtension(ext)
         try data.write(to: url, options: .atomic)

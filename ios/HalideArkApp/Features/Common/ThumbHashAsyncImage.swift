@@ -30,6 +30,7 @@ public struct ThumbHashAsyncImage: View {
     public let assetID: String
     public let thumbHashBase64: String
     public let isPublic: Bool
+    public let directThumbURL: String?
     public let aspectRatio: Double
     public let dependencies: AppDependencies
 
@@ -40,11 +41,13 @@ public struct ThumbHashAsyncImage: View {
         thumbHashBase64: String,
         isPublic: Bool,
         aspectRatio: Double,
-        dependencies: AppDependencies
+        dependencies: AppDependencies,
+        directThumbURL: String? = nil
     ) {
         self.assetID = assetID
         self.thumbHashBase64 = thumbHashBase64
         self.isPublic = isPublic
+        self.directThumbURL = directThumbURL
         self.aspectRatio = aspectRatio
         self.dependencies = dependencies
     }
@@ -100,10 +103,15 @@ public struct ThumbHashAsyncImage: View {
         }
 
         do {
-            let data = try await dependencies.api.fetchThumbnailData(assetID: assetID, isPublic: isPublic)
+            let data: Data
+            if isPublic, let directThumbURL, !directThumbURL.isEmpty {
+                data = try await dependencies.api.fetchRemoteData(pathOrURL: directThumbURL)
+            } else {
+                data = try await dependencies.api.fetchThumbnailData(assetID: assetID, isPublic: isPublic)
+            }
             guard !Task.isCancelled else { return }
             await dependencies.thumbCache.store(data: data, key: cacheKey)
-            if !Task.isCancelled, let image = PlatformImage(data: data) {
+            if !Task.isCancelled, let image = await DownsampledImageDecoder.decode(data: data, maxPixelSize: 640) {
                 loadedImage = image
             }
         } catch {

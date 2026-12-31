@@ -64,12 +64,17 @@ public final class AppSessionViewModel {
         if let storedURL = await dependencies.api.currentServerURL() {
             serverURLString = storedURL.absoluteString
         }
-        if let user = await dependencies.api.restoreSession() {
+        switch await dependencies.api.restoreSessionDetailed() {
+        case .authenticated(let user):
             if let currentURL = await dependencies.api.currentServerURL() {
                 serverURLString = currentURL.absoluteString
             }
             state = .authenticated(user)
-        } else {
+        case .offlineCached(let username, let cachedURL, _):
+            serverURLString = cachedURL.absoluteString
+            state = .authenticated(AdminUser(id: "cached", username: username, lastLoginAt: nil))
+            showBanner("当前网络不可达，已载入本地会话缓存")
+        case .unauthenticated:
             state = .disconnected
         }
     }

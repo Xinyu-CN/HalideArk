@@ -6,13 +6,13 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
-	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
 
 	"luminavault/backend/internal/domain"
 )
@@ -98,13 +98,13 @@ func TestXMPAndLogo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	im, err := png.Decode(bytes.NewReader(out))
-	if err != nil {
-		t.Fatal(err)
+	im, format, err := image.Decode(bytes.NewReader(out))
+	if err != nil || format != "webp" {
+		t.Fatalf("expected webp visible watermark (%s): %v", format, err)
 	}
 	r, g, b, _ := im.At(30, 30).RGBA()
-	if r != 65535 || g != 65535 || b != 65535 || bytes.Contains(out, []byte(liveUUID)) {
-		t.Fatal("logo or metadata removal failed")
+	if r < 60000 || g < 60000 || b < 60000 || bytes.Contains(out, []byte(liveUUID)) {
+		t.Fatalf("logo or metadata removal failed: rgb=(%d,%d,%d)", r, g, b)
 	}
 }
 

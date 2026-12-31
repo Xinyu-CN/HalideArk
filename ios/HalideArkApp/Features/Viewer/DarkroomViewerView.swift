@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Photos
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -29,8 +30,10 @@ public struct DarkroomItem: Identifiable, Hashable, Sendable {
     public let folderPath: String?
     public let isPublic: Bool
     public let allowOriginal: Bool
+    public let allowDownload: Bool
     public let mediaURL: String?
     public let liveVideoURL: String?
+    public let downloadURL: String?
     public let adminAsset: AssetItem?
 
     public init(asset: AssetItem) {
@@ -57,8 +60,10 @@ public struct DarkroomItem: Identifiable, Hashable, Sendable {
         self.folderPath = asset.folderPath
         self.isPublic = false
         self.allowOriginal = true
+        self.allowDownload = true
         self.mediaURL = nil
         self.liveVideoURL = nil
+        self.downloadURL = nil
         self.adminAsset = asset
     }
 
@@ -86,8 +91,10 @@ public struct DarkroomItem: Identifiable, Hashable, Sendable {
         self.folderPath = publicAsset.folderPath
         self.isPublic = true
         self.allowOriginal = publicAsset.allowOriginal
+        self.allowDownload = publicAsset.allowDownload
         self.mediaURL = publicAsset.mediaURL
         self.liveVideoURL = publicAsset.liveVideoURL
+        self.downloadURL = publicAsset.downloadURL
         self.adminAsset = nil
     }
 }
@@ -116,6 +123,8 @@ public struct DarkroomViewerView: View {
     @State private var activeZoomScale: CGFloat = 1.0
     @State private var showInspector: Bool = false
     @State private var showShareSheet: Bool = false
+    @State private var isSavingToPhotos: Bool = false
+    @State private var saveToastMessage: String?
 
     public init(
         items: [DarkroomItem],
@@ -173,6 +182,25 @@ public struct DarkroomViewerView: View {
                     topControlBar(for: item)
                     Spacer()
                     bottomMetadataBar(for: item)
+                }
+                .transition(.opacity)
+            }
+
+            if let saveToastMessage {
+                VStack {
+                    Text(saveToastMessage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NoirPalette.darkText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(NoirPalette.darkCard.opacity(0.95))
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                        )
+                        .padding(.top, 58)
+                    Spacer()
                 }
                 .transition(.opacity)
             }
@@ -269,6 +297,34 @@ public struct DarkroomViewerView: View {
             Spacer(minLength: 6)
 
             HStack(spacing: 8) {
+                if !item.isPublic || item.allowDownload {
+                    Button {
+                        Task { await saveToSystemPhotoLibrary(item) }
+                    } label: {
+                        Group {
+                            if isSavingToPhotos {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(NoirPalette.darkText)
+                            } else {
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(NoirPalette.darkText)
+                            }
+                        }
+                        .frame(width: 36, height: 36)
+                        .background(NoirPalette.darkCard.opacity(0.92))
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSavingToPhotos)
+                    .accessibilityLabel("保存至系统相册")
+                }
+
                 if !item.isPublic {
                     Button {
                         showShareSheet = true
@@ -422,6 +478,111 @@ public struct DarkroomViewerView: View {
                 }
         )
     }
+
+    private func presentToast(_ message: String) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            saveToastMessage = message
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            await MainActor.run {
+                if saveToastMessage == message {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        saveToastMessage = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func saveToSystemPhotoLibrary(_ item: DarkroomItem) async {
+        guard !isSavingToPhotos else { return }
+        isSavingToPhotos = true
+        defer { isSavingToPhotos = false }
+
+        #if os(iOS)
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            presentToast("未授予系统相册写入权限")
+            return
+        }
+
+        do {
+            let ext = (item.originalFilename as NSString).pathExtension
+            let cleanExt = ext.isEmpty ? (item.mediaType == .video ? "mov" : "jpg") : ext
+            let downloadedPrimary: URL
+            if item.isPublic {
+                let targetPath = item.allowOriginal ? (item.downloadURL ?? item.mediaURL) : item.mediaURL
+                downloadedPrimary = try await dependencies.api.downloadImageToTempFile(
+                    assetID: item.id,
+                    variant: item.allowOriginal ? .original : .preview,
+                    isPublic: true,
+                    overridePathOrURL: targetPath
+                )
+            } else {
+                downloadedPrimary = try await dependencies.api.downloadSignedFileToTemp(
+                    assetID: item.id,
+                    component: .primary,
+                    variant: .original
+                )
+            }
+            let primaryNamed = FileManager.default.temporaryDirectory
+                .appendingPathComponent("halide-save-\(UUID().uuidString).\(cleanExt)")
+            try FileManager.default.moveItem(at: downloadedPrimary, to: primaryNamed)
+            defer { try? FileManager.default.removeItem(at: primaryNamed) }
+
+            var pairedVideoNamed: URL?
+            if item.mediaType == .livePhoto {
+                if item.isPublic, let livePath = item.liveVideoURL {
+                    if let dl = try? await dependencies.api.downloadImageToTempFile(
+                        assetID: item.id,
+                        variant: .original,
+                        isPublic: true,
+                        overridePathOrURL: livePath
+                    ) {
+                        let movTarget = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("halide-save-live-\(UUID().uuidString).MOV")
+                        try? FileManager.default.moveItem(at: dl, to: movTarget)
+                        pairedVideoNamed = movTarget
+                    }
+                } else if !item.isPublic {
+                    if let dl = try? await dependencies.api.downloadSignedFileToTemp(
+                        assetID: item.id,
+                        component: .liveVideo,
+                        variant: .original
+                    ) {
+                        let movTarget = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("halide-save-live-\(UUID().uuidString).MOV")
+                        try? FileManager.default.moveItem(at: dl, to: movTarget)
+                        pairedVideoNamed = movTarget
+                    }
+                }
+            }
+            defer {
+                if let pairedVideoNamed {
+                    try? FileManager.default.removeItem(at: pairedVideoNamed)
+                }
+            }
+
+            let mediaType = item.mediaType
+            let motionToSave = pairedVideoNamed
+            try await PHPhotoLibrary.shared().performChanges {
+                let req = PHAssetCreationRequest.forAsset()
+                if mediaType == .video {
+                    req.addResource(with: .video, fileURL: primaryNamed, options: nil)
+                } else {
+                    req.addResource(with: .photo, fileURL: primaryNamed, options: nil)
+                    if let motionToSave {
+                        req.addResource(with: .pairedVideo, fileURL: motionToSave, options: nil)
+                    }
+                }
+            }
+            presentToast("已保存至系统相册")
+        } catch {
+            presentToast("保存失败：\(error.localizedDescription)")
+        }
+        #endif
+    }
 }
 
 // MARK: - Zoomable Photo & Live Photo Slide
@@ -440,128 +601,137 @@ private struct ZoomableDarkroomPhotoView: View {
     @State private var loadError: String?
 
     @State private var scale: CGFloat = 1.0
-    @State private var lastScale: CGFloat = 1.0
-    @State private var offset: CGSize = .zero
-    @State private var lastOffset: CGSize = .zero
+    @State private var zoomResetToken = UUID()
 
-    // Live Photo state
-    @State private var isHoldingLive = false
+    // Live Photo state (@GestureState auto-resets if system interrupts the gesture)
+    @GestureState private var isPressingLive = false
     @State private var isPlayingLive = false
     @State private var isLoadingLive = false
     @State private var livePlayer: AVPlayer?
     @State private var cachedLiveURL: URL?
+    @State private var cachedLiveExpiresAt: Date?
     @State private var livePlaybackTask: Task<Void, Never>?
 
     private let maxZoom: CGFloat = 4.0
 
     var body: some View {
-        GeometryReader { proxy in
-            let containerSize = proxy.size
+        ZStack {
+            NoirPalette.darkPage
 
-            ZStack {
-                NoirPalette.darkPage
+            #if canImport(UIKit)
+            if let image = displayedImage ?? placeholderImage {
+                UIKitZoomableImageContainer(
+                    image: image,
+                    maxZoomScale: maxZoom,
+                    resetToken: zoomResetToken,
+                    onZoomChanged: { newScale in
+                        scale = newScale
+                        onZoomChanged(newScale)
+                    },
+                    onSingleTap: onSingleTap
+                )
+                .ignoresSafeArea()
+            } else {
+                ProgressView()
+                    .tint(NoirPalette.darkText)
+            }
+            #else
+            if let image = displayedImage ?? placeholderImage {
+                platformSwiftUIImage(image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                ProgressView()
+                    .tint(NoirPalette.darkText)
+            }
+            #endif
 
-                Group {
-                    if let image = displayedImage ?? placeholderImage {
-                        platformSwiftUIImage(image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: containerSize.width, height: containerSize.height)
-                    } else {
+            if item.mediaType == .livePhoto, let livePlayer {
+                LivePhotoPlayerSurface(player: livePlayer)
+                    .opacity(isPlayingLive ? 1 : 0)
+                    .animation(.easeInOut(duration: 0.2), value: isPlayingLive)
+                    .allowsHitTesting(false)
+            }
+
+            // Top-left Live Photo indicator & dedicated press-hold trigger
+            if item.mediaType == .livePhoto {
+                VStack {
+                    HStack {
+                        liveBadge
+                            .gesture(liveHoldGesture)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .padding(.top, 64)
+                .padding(.leading, 14)
+            }
+
+            // Top-right Zoom factor badge while zoomed
+            if scale > 1.02 {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Text(String(format: "%.1fx", scale))
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(NoirPalette.darkText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(NoirPalette.darkCard.opacity(0.9))
+                            .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                            )
+                    }
+                    Spacer()
+                }
+                .padding(.top, 64)
+                .padding(.trailing, 14)
+                .allowsHitTesting(false)
+            }
+
+            // Loading indicator when fetching original lossless file
+            if isLoadingVariant {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 8) {
                         ProgressView()
+                            .controlSize(.small)
                             .tint(NoirPalette.darkText)
+                        Text(variant == .original ? "正在加载无损原片" : "正在加载预览")
+                            .font(.caption)
+                            .foregroundStyle(NoirPalette.darkText)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(NoirPalette.darkCard.opacity(0.92))
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(NoirPalette.darkBorder, lineWidth: 1)
+                    )
+                    .padding(.bottom, 86)
                 }
-                .scaleEffect(scale)
-                .offset(offset)
-
-                if item.mediaType == .livePhoto, let livePlayer {
-                    LivePhotoPlayerSurface(player: livePlayer)
-                        .frame(width: containerSize.width, height: containerSize.height)
-                        .scaleEffect(scale)
-                        .offset(offset)
-                        .opacity(isPlayingLive ? 1 : 0)
-                        .animation(.easeInOut(duration: 0.2), value: isPlayingLive)
-                        .allowsHitTesting(false)
-                }
-
-                // Top-left Live Photo indicator & touch-hold target
-                if item.mediaType == .livePhoto {
-                    VStack {
-                        HStack {
-                            liveBadge
-                            Spacer()
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, 64)
-                    .padding(.leading, 14)
-                }
-
-                // Top-right Zoom factor badge while zoomed
-                if scale > 1.02 {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            Text(String(format: "%.1fx", scale))
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(NoirPalette.darkText)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(NoirPalette.darkCard.opacity(0.9))
-                                .clipShape(.rect(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(NoirPalette.darkBorder, lineWidth: 1)
-                                )
-                        }
-                        Spacer()
-                    }
-                    .padding(.top, 64)
-                    .padding(.trailing, 14)
-                }
-
-                // Loading indicator when fetching original lossless file
-                if isLoadingVariant {
-                    VStack {
-                        Spacer()
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(NoirPalette.darkText)
-                            Text(variant == .original ? "正在加载无损原片" : "正在加载预览")
-                                .font(.caption)
-                                .foregroundStyle(NoirPalette.darkText)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(NoirPalette.darkCard.opacity(0.92))
-                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(NoirPalette.darkBorder, lineWidth: 1)
-                        )
+                .allowsHitTesting(false)
+            } else if let loadError {
+                VStack {
+                    Spacer()
+                    NoirInlineErrorBanner(message: loadError)
+                        .padding(.horizontal, 20)
                         .padding(.bottom, 86)
-                    }
-                } else if let loadError {
-                    VStack {
-                        Spacer()
-                        NoirInlineErrorBanner(message: loadError)
-                            .padding(.horizontal, 20)
-                            .padding(.bottom, 86)
-                    }
                 }
             }
-            .contentShape(Rectangle())
-            .gesture(magnifyGesture(in: containerSize))
-            .simultaneousGesture(panGesture(in: containerSize))
-            .simultaneousGesture(liveHoldGesture)
-            .onTapGesture(count: 2) {
-                toggleDoubleTapZoom()
-            }
-            .onTapGesture(count: 1) {
-                onSingleTap()
+        }
+        .simultaneousGesture(scale <= 1.02 && item.mediaType == .livePhoto ? liveHoldGesture : nil)
+        .onChange(of: isPressingLive) { _, pressing in
+            if pressing {
+                if scale <= 1.02 {
+                    startLivePhoto()
+                }
+            } else {
+                stopLivePhoto()
             }
         }
         .task(id: "\(item.id)_\(variant.rawValue)") {
@@ -569,13 +739,14 @@ private struct ZoomableDarkroomPhotoView: View {
         }
         .onChange(of: isActive) { _, active in
             if !active {
-                stopLivePhoto()
+                stopLivePhoto(releasePlayer: true)
                 cachedLiveURL = nil
+                cachedLiveExpiresAt = nil
                 resetZoom()
             }
         }
         .onDisappear {
-            stopLivePhoto()
+            stopLivePhoto(releasePlayer: true)
         }
     }
 
@@ -603,104 +774,20 @@ private struct ZoomableDarkroomPhotoView: View {
         )
     }
 
-    private func magnifyGesture(in containerSize: CGSize) -> some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                let proposed = lastScale * value.magnification
-                let clamped = min(max(proposed, 1.0), maxZoom)
-                scale = clamped
-                offset = clampedOffset(offset, for: clamped, in: containerSize)
-                onZoomChanged(clamped)
-            }
-            .onEnded { _ in
-                if scale <= 1.02 {
-                    resetZoom()
-                } else {
-                    lastScale = scale
-                    offset = clampedOffset(offset, for: scale, in: containerSize)
-                    lastOffset = offset
-                    onZoomChanged(scale)
-                }
-            }
-    }
-
-    private func panGesture(in containerSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: scale > 1.01 ? 2 : 10_000)
-            .onChanged { value in
-                guard scale > 1.01 else { return }
-                let proposed = CGSize(
-                    width: lastOffset.width + value.translation.width,
-                    height: lastOffset.height + value.translation.height
-                )
-                offset = clampedOffset(proposed, for: scale, in: containerSize)
-            }
-            .onEnded { _ in
-                guard scale > 1.01 else { return }
-                lastOffset = offset
-            }
-    }
-
     private var liveHoldGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.22)
+        LongPressGesture(minimumDuration: 0.24)
             .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                guard item.mediaType == .livePhoto, scale <= 1.02 else { return }
-                switch value {
-                case .second(true, _):
-                    if !isHoldingLive {
-                        isHoldingLive = true
-                        startLivePhoto()
-                    }
-                default:
-                    break
+            .updating($isPressingLive) { value, state, _ in
+                if case .second(true, _) = value {
+                    state = true
                 }
             }
-            .onEnded { _ in
-                if isHoldingLive {
-                    isHoldingLive = false
-                    stopLivePhoto()
-                }
-            }
-    }
-
-    private func toggleDoubleTapZoom() {
-        withAnimation(.spring(duration: 0.25)) {
-            if scale > 1.05 {
-                scale = 1.0
-                lastScale = 1.0
-                offset = .zero
-                lastOffset = .zero
-            } else {
-                scale = 2.5
-                lastScale = 2.5
-                offset = .zero
-                lastOffset = .zero
-            }
-        }
-        onZoomChanged(scale)
     }
 
     private func resetZoom() {
-        withAnimation(.easeOut(duration: 0.2)) {
-            scale = 1.0
-            lastScale = 1.0
-            offset = .zero
-            lastOffset = .zero
-        }
+        scale = 1.0
+        zoomResetToken = UUID()
         onZoomChanged(1.0)
-    }
-
-    private func clampedOffset(_ proposed: CGSize, for currentScale: CGFloat, in size: CGSize) -> CGSize {
-        guard currentScale > 1.0 else { return .zero }
-        let ratio = CGFloat(item.aspectRatio)
-        let fittedWidth = min(size.width, size.height * ratio)
-        let fittedHeight = min(size.height, size.width / ratio)
-        let maxX = max(0, (fittedWidth * currentScale - size.width) / 2)
-        let maxY = max(0, (fittedHeight * currentScale - size.height) / 2)
-        return CGSize(
-            width: min(max(proposed.width, -maxX), maxX),
-            height: min(max(proposed.height, -maxY), maxY)
-        )
     }
 
     private func loadPhotoData() async {
@@ -721,10 +808,19 @@ private struct ZoomableDarkroomPhotoView: View {
 
         do {
             let maxEdge = variant == .original ? 4096 : 2048
+            let publicOverride: String?
+            if item.isPublic {
+                publicOverride = (variant == .original && item.allowOriginal)
+                    ? (item.downloadURL ?? item.mediaURL)
+                    : item.mediaURL
+            } else {
+                publicOverride = nil
+            }
             let fileURL = try await dependencies.api.downloadImageToTempFile(
                 assetID: item.id,
                 variant: variant,
-                isPublic: item.isPublic
+                isPublic: item.isPublic,
+                overridePathOrURL: publicOverride
             )
             defer { try? FileManager.default.removeItem(at: fileURL) }
             guard !Task.isCancelled else { return }
@@ -745,6 +841,7 @@ private struct ZoomableDarkroomPhotoView: View {
         #if canImport(UIKit)
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
+        try? AVAudioSession.sharedInstance().setCategory(.ambient, mode: .default)
         #endif
 
         livePlaybackTask?.cancel()
@@ -754,7 +851,10 @@ private struct ZoomableDarkroomPhotoView: View {
 
             do {
                 let url: URL
-                if let cachedLiveURL {
+                let now = Date()
+                if let cachedLiveURL,
+                   let exp = cachedLiveExpiresAt,
+                   now < exp {
                     url = cachedLiveURL
                 } else if item.isPublic {
                     guard let rawPath = item.liveVideoURL,
@@ -763,6 +863,7 @@ private struct ZoomableDarkroomPhotoView: View {
                         return
                     }
                     cachedLiveURL = resolved
+                    cachedLiveExpiresAt = now.addingTimeInterval(300)
                     url = resolved
                 } else {
                     let signed = try await dependencies.api.fetchSignedStreamURL(
@@ -772,27 +873,53 @@ private struct ZoomableDarkroomPhotoView: View {
                         download: false
                     )
                     cachedLiveURL = signed
+                    cachedLiveExpiresAt = now.addingTimeInterval(600)
                     url = signed
                 }
 
-                guard !Task.isCancelled, isHoldingLive else { return }
+                guard !Task.isCancelled else { return }
 
                 let playerItem = AVPlayerItem(url: url)
                 let player = AVPlayer(playerItem: playerItem)
                 player.isMuted = false
+                livePlayer?.pause()
+                livePlayer?.replaceCurrentItem(with: nil)
                 livePlayer = player
                 isLoadingLive = false
                 isPlayingLive = true
                 player.play()
 
-                let endings = NotificationCenter.default.notifications(
-                    named: .AVPlayerItemDidPlayToEndTime,
-                    object: playerItem
-                )
-                for await _ in endings {
-                    guard !Task.isCancelled else { return }
-                    isPlayingLive = false
-                    break
+                await withTaskGroup(of: Bool.self) { group in
+                    group.addTask {
+                        for await _ in NotificationCenter.default.notifications(
+                            named: .AVPlayerItemDidPlayToEndTime,
+                            object: playerItem
+                        ) {
+                            return true
+                        }
+                        return true
+                    }
+                    group.addTask {
+                        for await _ in NotificationCenter.default.notifications(
+                            named: .AVPlayerItemFailedToPlayToEndTime,
+                            object: playerItem
+                        ) {
+                            return false
+                        }
+                        return false
+                    }
+                    let succeeded = await group.next() ?? true
+                    group.cancelAll()
+                    if !Task.isCancelled {
+                        await MainActor.run {
+                            isPlayingLive = false
+                            if !succeeded {
+                                cachedLiveURL = nil
+                                cachedLiveExpiresAt = nil
+                                loadError = playerItem.error?.localizedDescription ?? "实况视频流播放失败。"
+                            }
+                        }
+                    }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -802,14 +929,18 @@ private struct ZoomableDarkroomPhotoView: View {
         }
     }
 
-    private func stopLivePhoto() {
+    private func stopLivePhoto(releasePlayer: Bool = false) {
         livePlaybackTask?.cancel()
         livePlaybackTask = nil
-        isHoldingLive = false
         isPlayingLive = false
         isLoadingLive = false
         livePlayer?.pause()
-        livePlayer?.seek(to: .zero)
+        if releasePlayer {
+            livePlayer?.replaceCurrentItem(with: nil)
+            livePlayer = nil
+        } else {
+            livePlayer?.seek(to: .zero)
+        }
     }
 
     private func platformSwiftUIImage(_ image: PlatformImage) -> Image {
@@ -822,6 +953,153 @@ private struct ZoomableDarkroomPhotoView: View {
 }
 
 #if canImport(UIKit)
+private struct UIKitZoomableImageContainer: UIViewRepresentable {
+    let image: UIImage
+    let maxZoomScale: CGFloat
+    let resetToken: UUID
+    let onZoomChanged: (CGFloat) -> Void
+    let onSingleTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onZoomChanged: onZoomChanged, onSingleTap: onSingleTap)
+    }
+
+    func makeUIView(context: Context) -> ZoomHostScrollView {
+        let host = ZoomHostScrollView()
+        host.delegate = context.coordinator
+        host.maximumZoomScale = maxZoomScale
+        host.configureImage(image)
+
+        let doubleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        host.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleSingleTap(_:))
+        )
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        host.addGestureRecognizer(singleTap)
+
+        context.coordinator.scrollView = host
+        context.coordinator.lastResetToken = resetToken
+        return host
+    }
+
+    func updateUIView(_ uiView: ZoomHostScrollView, context: Context) {
+        context.coordinator.onZoomChanged = onZoomChanged
+        context.coordinator.onSingleTap = onSingleTap
+        uiView.maximumZoomScale = maxZoomScale
+        if uiView.imageView.image !== image {
+            uiView.configureImage(image)
+        }
+        if context.coordinator.lastResetToken != resetToken {
+            context.coordinator.lastResetToken = resetToken
+            if uiView.zoomScale != 1.0 {
+                uiView.setZoomScale(1.0, animated: false)
+            }
+        }
+    }
+
+    final class ZoomHostScrollView: UIScrollView {
+        let imageView = UIImageView()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            minimumZoomScale = 1.0
+            maximumZoomScale = 4.0
+            bouncesZoom = true
+            showsHorizontalScrollIndicator = false
+            showsVerticalScrollIndicator = false
+            contentInsetAdjustmentBehavior = .never
+            backgroundColor = .clear
+
+            imageView.contentMode = .scaleAspectFit
+            imageView.backgroundColor = .clear
+            addSubview(imageView)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func configureImage(_ image: UIImage) {
+            imageView.image = image
+            if zoomScale != 1.0 {
+                setZoomScale(1.0, animated: false)
+            }
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if zoomScale <= 1.01, bounds.size != .zero, imageView.frame.size != bounds.size {
+                imageView.frame = CGRect(origin: .zero, size: bounds.size)
+                contentSize = bounds.size
+            }
+            centerContent()
+        }
+
+        func centerContent() {
+            let offsetX = max((bounds.width - contentSize.width) * 0.5, 0)
+            let offsetY = max((bounds.height - contentSize.height) * 0.5, 0)
+            imageView.center = CGPoint(
+                x: contentSize.width * 0.5 + offsetX,
+                y: contentSize.height * 0.5 + offsetY
+            )
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var onZoomChanged: (CGFloat) -> Void
+        var onSingleTap: () -> Void
+        weak var scrollView: ZoomHostScrollView?
+        var lastResetToken = UUID()
+
+        init(onZoomChanged: @escaping (CGFloat) -> Void, onSingleTap: @escaping () -> Void) {
+            self.onZoomChanged = onZoomChanged
+            self.onSingleTap = onSingleTap
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            (scrollView as? ZoomHostScrollView)?.imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            (scrollView as? ZoomHostScrollView)?.centerContent()
+            onZoomChanged(scrollView.zoomScale)
+        }
+
+        @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            onSingleTap()
+        }
+
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard let host = scrollView else { return }
+            if host.zoomScale > 1.05 {
+                host.setZoomScale(1.0, animated: true)
+            } else {
+                let targetScale: CGFloat = min(2.5, host.maximumZoomScale)
+                let point = recognizer.location(in: host.imageView)
+                let width = host.bounds.width / targetScale
+                let height = host.bounds.height / targetScale
+                let rect = CGRect(
+                    x: point.x - width * 0.5,
+                    y: point.y - height * 0.5,
+                    width: width,
+                    height: height
+                )
+                host.zoom(to: rect, animated: true)
+            }
+        }
+    }
+}
+
 private struct LivePhotoPlayerSurface: UIViewRepresentable {
     let player: AVPlayer
 
@@ -888,24 +1166,31 @@ private struct DarkroomVideoSlideView: View {
         }
         .task(id: isActive) {
             guard isActive else {
-                player?.pause()
+                teardownPlayer()
                 return
             }
-            if let player {
-                player.play()
-            } else {
-                await loadVideoPlayer()
-            }
+            await loadVideoPlayer()
         }
         .onDisappear {
-            player?.pause()
+            teardownPlayer()
         }
+    }
+
+    private func teardownPlayer() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
     }
 
     private func loadVideoPlayer() async {
         errorMessage = nil
         isLoading = true
         defer { isLoading = false }
+
+        #if canImport(UIKit)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
 
         do {
             let streamURL: URL
@@ -925,11 +1210,22 @@ private struct DarkroomVideoSlideView: View {
                 )
             }
 
-            guard !Task.isCancelled else { return }
-            let avPlayer = AVPlayer(url: streamURL)
+            guard !Task.isCancelled, isActive else { return }
+            let playerItem = AVPlayerItem(url: streamURL)
+            let avPlayer = AVPlayer(playerItem: playerItem)
+            teardownPlayer()
             player = avPlayer
-            if isActive {
-                avPlayer.play()
+            avPlayer.play()
+
+            for await _ in NotificationCenter.default.notifications(
+                named: .AVPlayerItemFailedToPlayToEndTime,
+                object: playerItem
+            ) {
+                guard !Task.isCancelled, isActive else { return }
+                let msg = playerItem.error?.localizedDescription ?? "视频流播放中断，请点击重试重新签发播放地址。"
+                teardownPlayer()
+                errorMessage = msg
+                break
             }
         } catch {
             if !Task.isCancelled {

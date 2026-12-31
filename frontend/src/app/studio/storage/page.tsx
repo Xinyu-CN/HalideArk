@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -220,6 +221,8 @@ export default function StorageCenterPage() {
   const [polDialogOpen, setPolDialogOpen] = React.useState(false);
   const [polForm, setPolForm] = React.useState<PolicyFormState>(EMPTY_POLICY);
   const [savingPol, setSavingPol] = React.useState(false);
+  const [deleteEpTarget, setDeleteEpTarget] = React.useState<StorageEndpoint | null>(null);
+  const [deletePolTarget, setDeletePolTarget] = React.useState<StoragePolicy | null>(null);
 
   // Scrub controls
   const [scrubEndpointId, setScrubEndpointId] = React.useState<string>(ALL_ENDPOINTS);
@@ -298,6 +301,7 @@ export default function StorageCenterPage() {
     setError(null);
     try {
       await api.deleteStorageEndpoint(id);
+      setDeleteEpTarget(null);
       setNotice("存储端点已删除。");
       void loadAll();
     } catch (err) {
@@ -355,6 +359,7 @@ export default function StorageCenterPage() {
     setError(null);
     try {
       await api.deleteStoragePolicy(id);
+      setDeletePolTarget(null);
       setNotice("存储策略已删除。");
       void loadAll();
     } catch (err) {
@@ -576,7 +581,7 @@ export default function StorageCenterPage() {
                           size="icon-sm"
                           className="size-7"
                           aria-label="删除端点"
-                          onClick={() => void handleDeleteEndpoint(ep.id)}
+                          onClick={() => setDeleteEpTarget(ep)}
                         >
                           <Trash2 className="size-3.5" />
                         </Button>
@@ -631,7 +636,7 @@ export default function StorageCenterPage() {
                           size="icon-sm"
                           className="size-7"
                           aria-label="删除策略"
-                          onClick={() => void handleDeletePolicy(pol.id)}
+                          onClick={() => setDeletePolTarget(pol)}
                         >
                           <Trash2 className="size-3.5" />
                         </Button>
@@ -1138,6 +1143,22 @@ export default function StorageCenterPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!deleteEpTarget}
+        onOpenChange={(next) => !next && setDeleteEpTarget(null)}
+        title="删除存储端点"
+        description={`确认删除存储端点「${deleteEpTarget?.name ?? ""}」？请先确保该端点上的副本已迁移或不再使用。`}
+        onConfirm={() => (deleteEpTarget ? handleDeleteEndpoint(deleteEpTarget.id) : undefined)}
+      />
+
+      <ConfirmDialog
+        open={!!deletePolTarget}
+        onOpenChange={(next) => !next && setDeletePolTarget(null)}
+        title="删除存储策略"
+        description={`确认删除存储策略「${deletePolTarget?.name ?? ""}」？`}
+        onConfirm={() => (deletePolTarget ? handleDeletePolicy(deletePolTarget.id) : undefined)}
+      />
     </StudioShell>
   );
 }

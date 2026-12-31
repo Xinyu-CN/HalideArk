@@ -3,6 +3,7 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,9 +11,74 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+
+	"github.com/zeebo/blake3"
 
 	"luminavault/backend/internal/domain"
 )
+
+var (
+	spoolDirMu sync.RWMutex
+	spoolDir   string
+)
+
+// SetTempDir configures the directory used by storage upload spools instead of system /tmp.
+func SetTempDir(dir string) {
+	spoolDirMu.Lock()
+	spoolDir = strings.TrimSpace(dir)
+	spoolDirMu.Unlock()
+}
+
+func currentTempDir() string {
+	spoolDirMu.RLock()
+	dir := spoolDir
+	spoolDirMu.RUnlock()
+	return dir
+}
+
+type cachedDriverEntry struct {
+	fingerprint string
+	driver      domain.StorageDriver
+}
+
+// NewCachedDriverBuilder caches instantiated StorageDriver instances (such as AListDriver
+// holding an authenticated JWT token or S3Driver HTTP connection pools) keyed by endpoint ID,
+// UpdatedAt timestamp, and serialized config fingerprint.
+func NewCachedDriverBuilder(underlying domain.DriverBuilder) domain.DriverBuilder {
+	if underlying == nil {
+		underlying = NewDriver
+	}
+	var mu sync.RWMutex
+	cache := make(map[string]cachedDriverEntry)
+	return func(endpoint domain.StorageEndpoint) (domain.StorageDriver, error) {
+		if endpoint.ID == "" {
+			return underlying(endpoint)
+		}
+		cfgJSON, _ := json.Marshal(endpoint.Config)
+		sum := blake3.Sum256(cfgJSON)
+		fp := fmt.Sprintf("%s|%d|%x", endpoint.DriverType, endpoint.UpdatedAt.UnixNano(), sum[:16])
+
+		mu.RLock()
+		if entry, ok := cache[endpoint.ID]; ok && entry.fingerprint == fp {
+			mu.RUnlock()
+			return entry.driver, nil
+		}
+		mu.RUnlock()
+
+		drv, err := underlying(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		if len(cache) >= 256 {
+			clear(cache)
+		}
+		cache[endpoint.ID] = cachedDriverEntry{fingerprint: fp, driver: drv}
+		mu.Unlock()
+		return drv, nil
+	}
+}
 
 func NewDriver(endpoint domain.StorageEndpoint) (domain.StorageDriver, error) {
 	switch endpoint.DriverType {

@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -152,12 +153,44 @@ func (s *Store) UpdateUploadSessionChunks(ctx context.Context, sessionID string,
 }
 
 // UpdateUploadSessionStatus updates session lifecycle status and optional finalized asset_id.
+// Transitions into COMPLETING require the current status to be OPEN (compare-and-swap).
 func (s *Store) UpdateUploadSessionStatus(ctx context.Context, sessionID, status string, assetID *string) (*domain.UploadSession, error) {
-	return scanUploadSession(s.pool.QueryRow(ctx, `
+	sess, err := scanUploadSession(s.pool.QueryRow(ctx, `
 		UPDATE upload_sessions
 		SET status = $2, asset_id = COALESCE($3::uuid, asset_id), updated_at = NOW()
-		WHERE id = $1::uuid
+		WHERE id = $1::uuid AND ($2 <> 'COMPLETING' OR status = 'OPEN')
 		RETURNING `+uploadSessionColumns,
 		sessionID, status, assetID,
 	))
+	if err != nil && status == "COMPLETING" && errors.Is(err, domain.ErrNotFound) {
+		if existing, gerr := s.GetUploadSession(ctx, sessionID); gerr == nil && existing != nil {
+			return nil, domain.ErrConflict
+		}
+	}
+	return sess, err
+}
+
+// ExpireStaleUploadSessions marks expired OPEN (or long-abandoned COMPLETING) sessions as EXPIRED
+// and returns their IDs so on-disk chunk directories can be removed.
+func (s *Store) ExpireStaleUploadSessions(ctx context.Context, now time.Time) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE upload_sessions
+		SET status = 'EXPIRED', updated_at = NOW()
+		WHERE (status = 'OPEN' AND expires_at <= $1)
+		   OR (status = 'COMPLETING' AND expires_at <= $2)
+		RETURNING id::text
+	`, now, now.Add(-time.Hour))
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapPGError(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, mapPGError(rows.Err())
 }

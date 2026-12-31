@@ -11,7 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TopNav } from "@/components/media/top-nav";
 import { PhotoWall } from "@/components/media/photo-wall";
 import { DarkroomLightbox } from "@/components/media/darkroom-lightbox";
-import { api, ApiError } from "@/lib/api/client";
+import { api, ApiError, isAbortError } from "@/lib/api/client";
 import type { Album, MediaType, PublicAsset } from "@/lib/api/types";
 import { publicAssetToLightboxItem, publicAssetToWallItem } from "@/lib/media-items";
 
@@ -34,27 +34,36 @@ export default function PublicGalleryPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [openIndex, setOpenIndex] = React.useState<number | null>(null);
 
-  const load = React.useCallback(async (type: MediaType | "ALL", targetPage: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.getPublicGallery({
-        media_type: type === "ALL" ? undefined : type,
-        page: targetPage,
-        page_size: PAGE_SIZE,
-      });
-      setAlbums(data.albums.filter((album) => album.is_public));
-      setAssets(data.assets);
-      setTotal(data.total);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "公开画廊加载失败。");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const load = React.useCallback(
+    async (type: MediaType | "ALL", targetPage: number, signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await api.getPublicGallery(
+          {
+            media_type: type === "ALL" ? undefined : type,
+            page: targetPage,
+            page_size: PAGE_SIZE,
+          },
+          signal,
+        );
+        setAlbums(data.albums.filter((album) => album.is_public));
+        setAssets(data.assets);
+        setTotal(data.total);
+      } catch (err) {
+        if (isAbortError(err)) return;
+        setError(err instanceof ApiError ? err.message : "公开画廊加载失败。");
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [],
+  );
 
   React.useEffect(() => {
-    void load(mediaType, page);
+    const controller = new AbortController();
+    void load(mediaType, page, controller.signal);
+    return () => controller.abort();
   }, [load, mediaType, page]);
 
   const wallItems = React.useMemo(() => assets.map(publicAssetToWallItem), [assets]);

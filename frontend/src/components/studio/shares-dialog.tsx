@@ -5,6 +5,7 @@ import { Check, Copy, Eye, Trash2 } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -33,7 +34,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api, ApiError } from "@/lib/api/client";
+import { api, ApiError, isAbortError } from "@/lib/api/client";
 import type {
   Album,
   FolderNode,
@@ -97,9 +98,14 @@ export function SharesDialog({
   const [detailShare, setDetailShare] = React.useState<ShareLink | null>(null);
   const [accessLogs, setAccessLogs] = React.useState<ShareAccessLog[]>([]);
   const [loadingLogs, setLoadingLogs] = React.useState(false);
+  const [deleteTarget, setDeleteTarget] = React.useState<ShareLink | null>(null);
+  const logsAbortRef = React.useRef<AbortController | null>(null);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      logsAbortRef.current?.abort();
+      return;
+    }
     setError(null);
     setNotice(null);
     if (preset) {
@@ -199,6 +205,7 @@ export function SharesDialog({
         setDetailShare(null);
         setAccessLogs([]);
       }
+      setDeleteTarget(null);
       onChanged();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "删除分享失败。");
@@ -206,15 +213,19 @@ export function SharesDialog({
   };
 
   const inspectLogs = async (share: ShareLink) => {
+    logsAbortRef.current?.abort();
+    const controller = new AbortController();
+    logsAbortRef.current = controller;
     setDetailShare(share);
     setLoadingLogs(true);
     try {
-      const detail = await api.getShareDetail(share.id);
-      setAccessLogs(detail.access_logs ?? []);
+      const detail = await api.getShareDetail(share.id, controller.signal);
+      if (!controller.signal.aborted) setAccessLogs(detail.access_logs ?? []);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err instanceof ApiError ? err.message : "读取访问日志失败。");
     } finally {
-      setLoadingLogs(false);
+      if (logsAbortRef.current === controller) setLoadingLogs(false);
     }
   };
 
@@ -265,7 +276,7 @@ export function SharesDialog({
                           <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => handleToggleRevoke(share)}>
                             {share.is_revoked ? "恢复" : "撤销"}
                           </Button>
-                          <Button size="icon-sm" variant="ghost" title="删除分享" onClick={() => handleDelete(share.id)}>
+                          <Button size="icon-sm" variant="ghost" title="删除分享" aria-label="删除分享" onClick={() => setDeleteTarget(share)}>
                             <Trash2 className="size-3.5" />
                           </Button>
                         </div>
@@ -485,6 +496,13 @@ export function SharesDialog({
             </form>
           </TabsContent>
         </Tabs>
+        <ConfirmDialog
+          open={!!deleteTarget}
+          onOpenChange={(next) => !next && setDeleteTarget(null)}
+          title="删除分享链接"
+          description={`确认永久删除分享「${deleteTarget?.title ?? ""}」(${deleteTarget?.share_code ?? ""})？删除后该盲水印追踪记录与访问链接将一并移除。`}
+          onConfirm={() => (deleteTarget ? handleDelete(deleteTarget.id) : undefined)}
+        />
       </DialogContent>
     </Dialog>
   );

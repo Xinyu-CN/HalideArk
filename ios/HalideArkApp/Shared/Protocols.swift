@@ -65,10 +65,17 @@ public protocol ThumbnailCacheProtocol: Sendable {
     func store(data: Data, key: String) async
 }
 
+public enum SessionRestoreResult: Sendable, Equatable {
+    case authenticated(AdminUser)
+    case unauthenticated
+    case offlineCached(username: String, serverURL: URL, message: String)
+}
+
 public protocol APIClientProtocol: Sendable {
     func currentServerURL() async -> URL?
     func configure(serverURL: URL) async
     func restoreSession() async -> AdminUser?
+    func restoreSessionDetailed() async -> SessionRestoreResult
     func checkHealth(serverURL: URL) async throws -> (HealthResponse, Int)
     func login(serverURL: URL, username: String, password: String) async throws -> AuthTokenResponse
     func logout() async
@@ -89,8 +96,20 @@ public protocol APIClientProtocol: Sendable {
 
     // Media & Signed AVPlayer Streams
     func fetchThumbnailData(assetID: String, isPublic: Bool) async throws -> Data
+    func fetchRemoteData(pathOrURL: String) async throws -> Data
     func fetchImageData(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> Data
     func downloadImageToTempFile(assetID: String, variant: MediaVariant, isPublic: Bool) async throws -> URL
+    func downloadImageToTempFile(
+        assetID: String,
+        variant: MediaVariant,
+        isPublic: Bool,
+        overridePathOrURL: String?
+    ) async throws -> URL
+    func downloadSignedFileToTemp(
+        assetID: String,
+        component: ComponentType,
+        variant: MediaVariant
+    ) async throws -> URL
     func fetchSignedStreamURL(assetID: String, component: ComponentType, variant: MediaVariant, download: Bool) async throws -> URL
     func resolveAbsoluteURL(pathOrURL: String) async -> URL?
 
@@ -110,6 +129,13 @@ public protocol APIClientProtocol: Sendable {
     func initUploadSession(_ req: UploadSessionInitRequest) async throws -> UploadSessionResponse
     func getUploadSession(id: String) async throws -> UploadSessionResponse
     func uploadSessionPart(sessionID: String, partNumber: Int, data: Data) async throws -> UploadPartResponse
+    func uploadSessionPartFile(
+        sessionID: String,
+        partNumber: Int,
+        fileURL: URL,
+        byteCount: Int64,
+        onProgress: (@Sendable (Int64, Int64) -> Void)?
+    ) async throws -> UploadPartResponse
     func completeUploadSession(id: String) async throws -> AssetItem
 
     // Shares
@@ -139,4 +165,73 @@ public protocol UploadEngineProtocol: Sendable {
     func registerBackgroundTask()
     func scheduleBackgroundBackup()
     func updatesStream() async -> AsyncStream<[UploadTaskSnapshot]>
+}
+
+public extension APIClientProtocol {
+    func restoreSessionDetailed() async -> SessionRestoreResult {
+        if let user = await restoreSession() {
+            return .authenticated(user)
+        }
+        return .unauthenticated
+    }
+
+    func fetchRemoteData(pathOrURL: String) async throws -> Data {
+        guard let url = await resolveAbsoluteURL(pathOrURL: pathOrURL) else {
+            throw HalideAPIError.invalidBaseURL
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 30
+        req.httpShouldHandleCookies = false
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw HalideAPIError.notFound
+        }
+        return data
+    }
+
+    func downloadImageToTempFile(
+        assetID: String,
+        variant: MediaVariant,
+        isPublic: Bool,
+        overridePathOrURL: String?
+    ) async throws -> URL {
+        try await downloadImageToTempFile(assetID: assetID, variant: variant, isPublic: isPublic)
+    }
+
+    func downloadSignedFileToTemp(
+        assetID: String,
+        component: ComponentType,
+        variant: MediaVariant
+    ) async throws -> URL {
+        let signed = try await fetchSignedStreamURL(
+            assetID: assetID,
+            component: component,
+            variant: variant,
+            download: true
+        )
+        var req = URLRequest(url: signed)
+        req.timeoutInterval = 600
+        req.httpShouldHandleCookies = false
+        let (downloaded, response) = try await URLSession.shared.download(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: downloaded)
+            throw HalideAPIError.notFound
+        }
+        let target = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halideark-dl-\(UUID().uuidString).bin")
+        try FileManager.default.moveItem(at: downloaded, to: target)
+        return target
+    }
+
+    func uploadSessionPartFile(
+        sessionID: String,
+        partNumber: Int,
+        fileURL: URL,
+        byteCount: Int64,
+        onProgress: (@Sendable (Int64, Int64) -> Void)?
+    ) async throws -> UploadPartResponse {
+        let data = try Data(contentsOf: fileURL)
+        onProgress?(Int64(data.count), byteCount)
+        return try await uploadSessionPart(sessionID: sessionID, partNumber: partNumber, data: data)
+    }
 }

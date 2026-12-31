@@ -4,7 +4,9 @@ package mediapipe
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
+	"sync"
 
 	"golang.org/x/image/draw"
 
@@ -12,14 +14,39 @@ import (
 	"luminavault/backend/internal/watermark"
 )
 
+const fullResShareMaxEdge = 6144
+
 type Processor struct {
 	Pairer
-	Watermarker domain.BlindWatermarker
+	Watermarker    domain.BlindWatermarker
+	MaxConcurrency int
+
+	semOnce sync.Once
+	sem     chan struct{}
 }
 
 func New() *Processor { return &Processor{Watermarker: watermark.New()} }
 
 var _ domain.MediaProcessor = (*Processor)(nil)
+
+func (p *Processor) acquire(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p.semOnce.Do(func() {
+		limit := p.MaxConcurrency
+		if limit <= 0 {
+			limit = min(4, max(2, runtime.GOMAXPROCS(0)))
+		}
+		p.sem = make(chan struct{}, limit)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case p.sem <- struct{}{}:
+		return func() { <-p.sem }, nil
+	}
+}
 
 func positive(n, fallback int) int {
 	if n <= 0 {
@@ -29,9 +56,11 @@ func positive(n, fallback int) int {
 }
 
 func (p *Processor) GenerateDerivatives(ctx context.Context, data []byte, opts domain.DerivativeOptions) (*domain.DerivativeResult, error) {
-	if err := ctx.Err(); err != nil {
+	release, err := p.acquire(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	src, err := readPhoto(data, positive(opts.ThumbMaxEdge, 600), positive(opts.PreviewMaxEdge, 2048))
 	if err != nil {
 		return nil, err
@@ -66,9 +95,11 @@ func (p *Processor) GenerateDerivatives(ctx context.Context, data []byte, opts d
 }
 
 func (p *Processor) RenderShareImage(ctx context.Context, data []byte, opts domain.ShareRenderOptions) ([]byte, string, error) {
-	if err := ctx.Err(); err != nil {
+	release, err := p.acquire(ctx)
+	if err != nil {
 		return nil, "", err
 	}
+	defer release()
 	format := strings.ToLower(opts.OutputFormat)
 	switch format {
 	case "":
@@ -79,7 +110,11 @@ func (p *Processor) RenderShareImage(ctx context.Context, data []byte, opts doma
 	default:
 		return nil, "", errors.New("share format must be WebP or JPEG")
 	}
-	src, err := readPhoto(data, positive(opts.MaxEdge, 2048))
+	maxEdge := opts.MaxEdge
+	if maxEdge <= 0 {
+		maxEdge = fullResShareMaxEdge
+	}
+	src, err := readPhoto(data, maxEdge)
 	if err != nil {
 		return nil, "", err
 	}
@@ -113,11 +148,13 @@ func (p *Processor) RenderShareImage(ctx context.Context, data []byte, opts doma
 	return out, "image/" + format, nil
 }
 
-// ApplyVisibleWatermark returns a lossless PNG at the oriented source size.
+// ApplyVisibleWatermark returns an ICC-preserving, EXIF/GPS-stripped WebP at the oriented source size.
 func (p *Processor) ApplyVisibleWatermark(ctx context.Context, data []byte, opts domain.VisibleWatermarkOptions) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
+	release, err := p.acquire(ctx)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	src, err := readPhoto(data, 0)
 	if err != nil {
 		return nil, err
@@ -128,5 +165,5 @@ func (p *Processor) ApplyVisibleWatermark(ctx context.Context, data []byte, opts
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return save(src.images[0], src.icc, "png", 0)
+	return save(src.images[0], src.icc, "webp", 84)
 }

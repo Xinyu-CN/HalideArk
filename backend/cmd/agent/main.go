@@ -39,6 +39,7 @@ func main() {
 
 	server := fs.String("server", os.Getenv("HALIDEARK_SERVER"), "HalideArk server base URL (e.g. http://127.0.0.1:8080)")
 	token := fs.String("token", os.Getenv("HALIDEARK_AGENT_TOKEN"), "Agent machine token")
+	tokenFile := fs.String("token-file", os.Getenv("HALIDEARK_AGENT_TOKEN_FILE"), "Path to file containing the agent machine token")
 	name := fs.String("name", os.Getenv("HALIDEARK_AGENT_NAME"), "Agent node name")
 	stateFile := fs.String("state-file", "./halideark-agent-state.json", "Persistent resumable checkpoint file")
 	uploadSource := fs.String("source", "", "upload_source label stored on ingested assets")
@@ -56,8 +57,17 @@ func main() {
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		os.Exit(2)
 	}
-	if strings.TrimSpace(*server) == "" || strings.TrimSpace(*token) == "" {
-		fmt.Fprintln(os.Stderr, "--server and --token are required (or set HALIDEARK_SERVER and HALIDEARK_AGENT_TOKEN)")
+	resolvedToken := strings.TrimSpace(*token)
+	if resolvedToken == "" && strings.TrimSpace(*tokenFile) != "" {
+		raw, rerr := os.ReadFile(strings.TrimSpace(*tokenFile))
+		if rerr != nil {
+			slog.Error("failed to read --token-file", "path", *tokenFile, "err", rerr)
+			os.Exit(1)
+		}
+		resolvedToken = strings.TrimSpace(string(raw))
+	}
+	if strings.TrimSpace(*server) == "" || resolvedToken == "" {
+		fmt.Fprintln(os.Stderr, "--server and (--token or --token-file) are required (or set HALIDEARK_SERVER and HALIDEARK_AGENT_TOKEN)")
 		os.Exit(2)
 	}
 
@@ -72,7 +82,7 @@ func main() {
 
 	runner, err := agent.NewRunner(agent.Options{
 		ServerURL:         *server,
-		Token:             *token,
+		Token:             resolvedToken,
 		AgentName:         *name,
 		StateFile:         *stateFile,
 		LocalMounts:       parseMounts(mounts),
